@@ -5,8 +5,8 @@
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
   --color-crimson: #c8233c;
   --color-crimson-bright: #e12d4a;
-  --color-obsidian: #0d080a;
-  --color-velvet: #150d10;
+  --color-obsidian: #000000;
+  --color-velvet: #0b0b0d;
 }
 
 @layer base {
@@ -18,8 +18,8 @@
     margin: 0;
     padding: 0;
     overflow: hidden;
-    background-color: #0d080a;
-    color: #f5ecee;
+    background-color: #000000;
+    color: #f5f5f7;
     font-family: var(--font-sans);
   }
 }
@@ -34,10 +34,10 @@
 }
 
 .rq-scroll::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.16);
   border-radius: 9999px;
 }
 
 .rq-scroll::-webkit-scrollbar-thumb:hover {
-  background: rgba(200, 35, 60, 0.55);
+  background: rgba(200, 35, 60, 0.65);
 }

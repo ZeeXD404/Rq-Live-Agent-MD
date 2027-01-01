@@ -1,0 +1,136 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: default-deny everything unless explicitly allowed below.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['ownerId', 'memorySummary', 'preferredVoice', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'displayName', 'memorySummary', 'preferredVoice', 'preferredModelUrl', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.memorySummary is string && data.memorySummary.size() <= 4000
+        && data.preferredVoice is string && data.preferredVoice.size() >= 1 && data.preferredVoice.size() <= 80 && data.preferredVoice.matches('^[A-Za-z0-9_\\-]+$')
+        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 100))
+        && (!('preferredModelUrl' in data) || (data.preferredModelUrl is string && data.preferredModelUrl.size() <= 1024))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidChatMessage(data, userId) {
+      return data.keys().hasAll(['ownerId', 'role', 'text', 'emotion', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'role', 'text', 'emotion', 'createdAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.role in ['user', 'red_queen']
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 4000
+        && data.emotion in ['neutral', 'happy', 'sad', 'angry', 'surprised', 'relaxed']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidMemoryFact(data, userId) {
+      return data.keys().hasAll(['ownerId', 'fact', 'category', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'fact', 'category', 'createdAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.fact is string && data.fact.size() >= 2 && data.fact.size() <= 300
+        && data.category in ['preference', 'personal', 'topic', 'promise', 'other']
+        && data.createdAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['memorySummary', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['preferredVoice', 'preferredModelUrl', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['preferredVoice', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['preferredModelUrl', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'memorySummary', 'preferredVoice', 'preferredModelUrl', 'updatedAt'])
+        );
+
+      allow delete: if isVerifiedOwner(userId) && isValidId(userId);
+
+      // Subcollection: conversation messages (immutable after creation, parent profile must exist).
+      match /messages/{messageId} {
+        allow get: if isValidId(userId) && isValidId(messageId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(messageId)
+          && isValidChatMessage(incoming(), userId)
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if false;
+
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(messageId);
+      }
+
+      // Subcollection: long-term durable facts remembered by Red Queen.
+      match /memories/{memoryId} {
+        allow get: if isValidId(userId) && isValidId(memoryId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(memoryId)
+          && isValidMemoryFact(incoming(), userId)
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(memoryId)
+          && isValidMemoryFact(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['fact', 'category']);
+
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(memoryId);
+      }
+    }
+  }
+}

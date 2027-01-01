@@ -80,7 +80,20 @@ const OUTPUT_PCM_RATE = 24000;
 const DEFAULT_VOICE = "Kore";
 const MAX_AUTO_RECONNECTS = 5;
 
-export function useRedQueenLive() {
+export interface UseRedQueenLiveOptions {
+  getMemoryContextPrompt?: () => string;
+  onRecordTurn?: (role: "user" | "red_queen", text: string, emotion: Emotion) => void;
+}
+
+export function useRedQueenLive(options: UseRedQueenLiveOptions = {}) {
+  const getMemoryContextRef = useRef(options.getMemoryContextPrompt);
+  const onRecordTurnRef = useRef(options.onRecordTurn);
+  useEffect(() => {
+    getMemoryContextRef.current = options.getMemoryContextPrompt;
+  }, [options.getMemoryContextPrompt]);
+  useEffect(() => {
+    onRecordTurnRef.current = options.onRecordTurn;
+  }, [options.onRecordTurn]);
   const [state, setState] = useState<RedQueenLiveState>({
     status: "connecting",
     errorMessage: null,
@@ -151,6 +164,8 @@ export function useRedQueenLive() {
   const gestureSeqRef = useRef<number>(0);
   const pendingGestureRef = useRef<{ id: number; type: GestureType } | null>(null);
   const toolCallAwaitingAudioRef = useRef<boolean>(false);
+  const activeRedQueenBufferRef = useRef<string>("");
+  const activeUserBufferRef = useRef<string>("");
 
   const setThinking = useCallback((thinking: boolean) => {
     isThinkingRef.current = thinking;
@@ -419,6 +434,9 @@ export function useRedQueenLive() {
       camStreamRef.current.getTracks().forEach((t) => t.stop());
       camStreamRef.current = null;
     }
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: "camera_state", enabled: false }));
+    }
     setState((prev) => ({ ...prev, camEnabled: false, localStream: null }));
   }, []);
 
@@ -459,9 +477,11 @@ export function useRedQueenLive() {
 
       camStreamRef.current = stream;
       setState((prev) => ({ ...prev, camEnabled: true, localStream: stream }));
+      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+        wsRef.current.send(JSON.stringify({ type: "camera_state", enabled: true }));
+      }
 
-      // Send camera snapshots at <= 1 FPS (1200ms interval) as recommended for Gemini Live API.
-      videoTimerRef.current = window.setInterval(() => {
+      const sendCameraFrame = () => {
         const ws = wsRef.current;
         if (!ws || ws.readyState !== WebSocket.OPEN) return;
         const vid = hiddenVideoRef.current;
@@ -475,12 +495,17 @@ export function useRedQueenLive() {
         const ctx = cvs.getContext("2d");
         if (!ctx) return;
         ctx.drawImage(vid, 0, 0, targetW, targetH);
-        const dataUrl = cvs.toDataURL("image/jpeg", 0.65);
+        const dataUrl = cvs.toDataURL("image/jpeg", 0.68);
         const base64 = dataUrl.split(",")[1];
         if (base64) {
           ws.send(JSON.stringify({ type: "video", data: base64 }));
         }
-      }, 1200);
+      };
+
+      // Send first snapshot immediately once video dimensions are ready, then stream at 1 FPS.
+      video.addEventListener("loadeddata", sendCameraFrame, { once: true });
+      sendCameraFrame();
+      videoTimerRef.current = window.setInterval(sendCameraFrame, 1000);
     } catch {
       setState((prev) => ({
         ...prev,
@@ -629,13 +654,17 @@ export function useRedQueenLive() {
 
       ws.onopen = () => {
         if (unmountedRef.current || myConnId !== connectionIdRef.current) return;
+        // Hydrate Red Queen's long-term conversation memory immediately before upstream Live connects.
+        const memoryContext = getMemoryContextRef.current?.() || "";
+        ws.send(JSON.stringify({ type: "init_memory", context: memoryContext }));
+
         // Client-side heartbeat ping keeps reverse proxy WebSocket tunnel warm.
         pingTimerRef.current = window.setInterval(() => {
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: "ping" }));
           }
         }, 18000);
-        // Send any queued user text messages immediately once WS opens (server queues them until upstream Live connects).
+        // Send any queued user text messages immediately once WS opens.
         flushPendingTexts(ws);
       };
 
@@ -712,6 +741,15 @@ export function useRedQueenLive() {
           case "input_transcript": {
             if (typeof msg.text === "string") {
               pendingRedQueenMsgIdRef.current = null;
+              if (activeRedQueenBufferRef.current.trim()) {
+                onRecordTurnRef.current?.(
+                  "red_queen",
+                  activeRedQueenBufferRef.current,
+                  emotionRef.current.emotion,
+                );
+                activeRedQueenBufferRef.current = "";
+              }
+              activeUserBufferRef.current += msg.text;
               appendTranscript("user", msg.text);
               setThinking(true);
             }
@@ -720,26 +758,52 @@ export function useRedQueenLive() {
           case "output_transcript": {
             if (typeof msg.text === "string") {
               pendingUserMsgIdRef.current = null;
+              if (activeUserBufferRef.current.trim()) {
+                onRecordTurnRef.current?.("user", activeUserBufferRef.current, "neutral");
+                activeUserBufferRef.current = "";
+              }
               toolCallAwaitingAudioRef.current = false;
               if (isThinkingRef.current) setThinking(false);
+              activeRedQueenBufferRef.current += msg.text;
               appendTranscript("red_queen", msg.text);
             }
             break;
           }
           case "turn_complete": {
+            // Gemini Live emits an intermediate turn_complete right after a blocking toolCall
+            // before resuming the actual spoken reply; keep bubble and thinking alive until audio completes.
+            if (toolCallAwaitingAudioRef.current) {
+              break;
+            }
+            if (activeUserBufferRef.current.trim()) {
+              onRecordTurnRef.current?.("user", activeUserBufferRef.current, "neutral");
+              activeUserBufferRef.current = "";
+            }
+            if (activeRedQueenBufferRef.current.trim()) {
+              onRecordTurnRef.current?.(
+                "red_queen",
+                activeRedQueenBufferRef.current,
+                emotionRef.current.emotion,
+              );
+              activeRedQueenBufferRef.current = "";
+            }
             pendingRedQueenMsgIdRef.current = null;
             pendingUserMsgIdRef.current = null;
-            // Gemini Live emits an intermediate turn_complete right after a blocking toolCall
-            // before resuming the actual spoken reply; keep thinking indicator visible until audio arrives.
-            if (!toolCallAwaitingAudioRef.current) {
-              setThinking(false);
-            }
+            setThinking(false);
             break;
           }
           case "interrupted": {
             stopAllPlayback();
             toolCallAwaitingAudioRef.current = false;
             setThinking(false);
+            if (activeRedQueenBufferRef.current.trim()) {
+              onRecordTurnRef.current?.(
+                "red_queen",
+                activeRedQueenBufferRef.current,
+                emotionRef.current.emotion,
+              );
+              activeRedQueenBufferRef.current = "";
+            }
             pendingRedQueenMsgIdRef.current = null;
             break;
           }
@@ -1008,6 +1072,8 @@ export function useRedQueenLive() {
 
       pendingRedQueenMsgIdRef.current = null;
       pendingUserMsgIdRef.current = null;
+      activeUserBufferRef.current = "";
+      onRecordTurnRef.current?.("user", text, "neutral");
       setState((prev) => ({
         ...prev,
         errorMessage: null,

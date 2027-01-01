@@ -21,7 +21,7 @@ export const EMOTION_LABELS_ID: Record<Emotion, string> = {
   sad: "Sedih",
   angry: "Tegas",
   surprised: "Kaget",
-  relaxed: "Hangat",
+  relaxed: "Tenang",
 };
 
 export interface VisemeWeights {

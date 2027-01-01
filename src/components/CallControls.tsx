@@ -53,7 +53,7 @@ export function CallControls({
         type="button"
         onClick={onToggleDock}
         aria-label={dockHidden ? "Tampilkan kontrol panggilan" : "Sembunyikan kontrol panggilan"}
-        className="pointer-events-auto mb-2 flex h-7 items-center gap-1.5 rounded-t-lg border border-white/10 bg-[#140b0e]/90 px-3 text-xs font-medium text-white/75 transition-colors hover:bg-[#241319] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e12d4a]"
+        className="pointer-events-auto mb-2 flex h-7 items-center gap-1.5 rounded-t-lg border border-white/10 bg-[#0a0a0c]/92 px-3 text-xs font-medium text-white/75 transition-colors hover:bg-[#17171c] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e12d4a]"
       >
         {dockHidden ? (
           <>
@@ -69,7 +69,7 @@ export function CallControls({
       </button>
 
       <div
-        className={`pointer-events-auto flex max-w-[96vw] items-center gap-1.5 rounded-2xl border border-white/10 bg-[#140b0e]/92 p-2 shadow-2xl transition-all duration-200 sm:gap-2 ${
+        className={`pointer-events-auto flex max-w-[96vw] items-center gap-1.5 rounded-2xl border border-white/10 bg-[#0a0a0c]/94 p-2 shadow-2xl transition-all duration-200 sm:gap-2 ${
           dockHidden ? "translate-y-[140%] opacity-0 pointer-events-none" : "translate-y-0 opacity-100"
         }`}
         role="toolbar"
@@ -138,7 +138,7 @@ export function CallControls({
           aria-label="Buka panel percakapan dan pesan teks"
           className={`flex h-11 shrink-0 items-center gap-2 rounded-xl px-3 text-sm font-medium whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e12d4a] ${
             activeDrawer === "transcript"
-              ? "bg-white text-[#140b0e]"
+              ? "bg-white text-black"
               : "bg-white/10 text-white hover:bg-white/18"
           }`}
         >
@@ -150,10 +150,10 @@ export function CallControls({
           type="button"
           onClick={() => onToggleDrawer("settings")}
           aria-expanded={activeDrawer === "settings"}
-          aria-label="Buka pengaturan model 3D, suara, dan ekspresi"
+          aria-label="Buka pengaturan model 3D, suara, ekspresi, dan memori"
           className={`flex h-11 shrink-0 items-center gap-2 rounded-xl px-3 text-sm font-medium whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e12d4a] ${
             activeDrawer === "settings"
-              ? "bg-white text-[#140b0e]"
+              ? "bg-white text-black"
               : "bg-white/10 text-white hover:bg-white/18"
           }`}
         >

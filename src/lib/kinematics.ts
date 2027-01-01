@@ -566,12 +566,13 @@ export class BodyMotionEngine {
 
         switch (this.activeGesture.type) {
           case "wave": {
-            const wag = Math.sin(elapsedG * 9.0) * 0.26;
-            rUAXT = -0.32 * env + rUAXT * (1 - env);
-            rUAZT = (-0.42 + wag * 0.28) * env + rUAZT * (1 - env);
-            rLAYT = -0.78 * env + rLAYT * (1 - env);
-            rLAZT = (-0.28 + wag * 0.5) * env + rLAZT * (1 - env);
-            rHZT = wag * 0.48 * env;
+            const wag = Math.sin(elapsedG * 9.0) * 0.24;
+            rUAXT = -0.14 * env + rUAXT * (1 - env);
+            rUAYT = 0.42 * env + rUAYT * (1 - env);
+            rUAZT = (-0.28 + wag * 0.16) * env + rUAZT * (1 - env);
+            rLAYT = 0.92 * env + rLAYT * (1 - env);
+            rLAZT = (0.58 + wag * 0.42) * env + rLAZT * (1 - env);
+            rHZT = wag * 0.45 * env;
             break;
           }
           case "nod": {

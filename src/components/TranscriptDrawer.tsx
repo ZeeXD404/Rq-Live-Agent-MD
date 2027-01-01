@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { RefreshCw, Send, X } from "lucide-react";
+import type { StoredChatTurn } from "../lib/memory";
 import type { CallStatus, TranscriptMessage } from "../hooks/useRedQueenLive";
 
 interface TranscriptDrawerProps {
@@ -10,6 +11,8 @@ interface TranscriptDrawerProps {
   reconnecting: boolean;
   isThinking: boolean;
   transcript: TranscriptMessage[];
+  savedMessages: StoredChatTurn[];
+  memoryCount: number;
   onSendText: (text: string) => void;
   onReconnect: () => void;
 }
@@ -22,6 +25,8 @@ export function TranscriptDrawer({
   reconnecting,
   isThinking,
   transcript,
+  savedMessages,
+  memoryCount,
   onSendText,
   onReconnect,
 }: TranscriptDrawerProps) {
@@ -48,10 +53,16 @@ export function TranscriptDrawer({
   const showReconnectStrip =
     status === "disconnected" || status === "ended" || status === "error" || reconnecting;
 
+  // Show previous remembered turns above the live session when session starts.
+  const activeTexts = new Set(transcript.map((m) => m.text.trim()));
+  const historyPreview = savedMessages
+    .filter((m) => !activeTexts.has(m.text.trim()))
+    .slice(-16);
+
   return (
     <aside
       aria-label="Transkrip percakapan dan pesan teks"
-      className="fixed right-3 top-16 bottom-24 z-40 flex w-[min(360px,calc(100vw-24px))] flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#140b0e]/95 text-[#f5ecee] shadow-2xl"
+      className="fixed right-3 top-16 bottom-24 z-40 flex w-[min(372px,calc(100vw-24px))] flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#0a0a0c]/96 text-[#f4f4f6] shadow-2xl"
     >
       <div className="flex items-center justify-between border-b border-white/10 px-5 py-4">
         <div className="min-w-0">
@@ -62,7 +73,9 @@ export function TranscriptDrawer({
             {status === "connected"
               ? isThinking
                 ? "Red Queen sedang merespons..."
-                : "Siap menerima suara atau pesan"
+                : memoryCount > 0
+                  ? `Terhubung · ${memoryCount} memori aktif`
+                  : "Siap menerima suara atau pesan"
               : statusDetail || "Menghubungkan..."}
           </p>
         </div>
@@ -77,7 +90,7 @@ export function TranscriptDrawer({
       </div>
 
       {showReconnectStrip && (
-        <div className="flex items-center justify-between gap-2 border-b border-[#c8233c]/25 bg-[#241016] px-4 py-2.5 text-xs">
+        <div className="flex items-center justify-between gap-2 border-b border-[#c8233c]/25 bg-[#150c0f] px-4 py-2.5 text-xs">
           <span className="text-white/80">
             {reconnecting ? statusDetail || "Menyambung ulang..." : statusDetail || "Koneksi terputus."}
           </span>
@@ -95,13 +108,42 @@ export function TranscriptDrawer({
       )}
 
       <div className="rq-scroll flex-1 space-y-4 overflow-y-auto px-5 py-4">
-        {transcript.length === 0 ? (
+        {historyPreview.length > 0 && (
+          <div className="space-y-3 border-b border-white/8 pb-4">
+            <p className="text-center text-[11px] text-white/40">
+              Riwayat yang diingat Red Queen
+            </p>
+            {historyPreview.map((msg) => (
+              <div
+                key={`hist-${msg.id}`}
+                className={`flex flex-col ${
+                  msg.role === "user" ? "items-end" : "items-start"
+                }`}
+              >
+                <span className="mb-1 text-[10px] font-medium text-white/35">
+                  {msg.role === "user" ? "Kamu" : "Red Queen"}
+                </span>
+                <div
+                  className={`max-w-[88%] rounded-2xl px-3 py-2 text-xs leading-relaxed ${
+                    msg.role === "user"
+                      ? "bg-[#c8233c]/45 text-white/85"
+                      : "border border-white/8 bg-[#141418]/80 text-white/70"
+                  }`}
+                >
+                  {msg.text}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {transcript.length === 0 && historyPreview.length === 0 ? (
           <div className="py-10 text-center">
             <p className="text-sm text-white/65">
               Mulai ngobrol dengan Red Queen.
             </p>
             <p className="mt-1.5 text-xs text-white/40">
-              Bicara lewat mikrofon atau ketik pesan di bawah — pesan akan langsung dikirim begitu tersambung.
+              Bicara lewat mikrofon atau ketik pesan di bawah — obrolan penting otomatis diingat untuk sesi berikutnya.
             </p>
           </div>
         ) : (
@@ -119,7 +161,7 @@ export function TranscriptDrawer({
                 className={`max-w-[88%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed ${
                   msg.role === "user"
                     ? "bg-[#c8233c] text-white"
-                    : "border border-white/8 bg-white/[0.06] text-white/90"
+                    : "border border-white/8 bg-[#141418] text-white/90"
                 }`}
               >
                 {msg.text}
@@ -132,7 +174,7 @@ export function TranscriptDrawer({
             <span className="mb-1 text-[11px] font-medium text-white/45">
               Red Queen
             </span>
-            <div className="rounded-2xl border border-white/8 bg-white/[0.04] px-3.5 py-2 text-xs text-white/60">
+            <div className="rounded-2xl border border-white/8 bg-[#141418] px-3.5 py-2 text-xs text-white/60">
               Menyiapkan jawaban...
             </div>
           </div>
@@ -158,7 +200,7 @@ export function TranscriptDrawer({
                 ? "Ketik pesan ke Red Queen..."
                 : "Ketik pesan (langsung terkirim saat tersambung)..."
             }
-            className="h-10 flex-1 rounded-xl border border-white/12 bg-[#1e1216] px-3.5 text-sm text-white placeholder:text-white/35 focus:border-[#e12d4a] focus:outline-none"
+            className="h-10 flex-1 rounded-xl border border-white/12 bg-[#141418] px-3.5 text-sm text-white placeholder:text-white/35 focus:border-[#e12d4a] focus:outline-none"
           />
           <button
             type="submit"

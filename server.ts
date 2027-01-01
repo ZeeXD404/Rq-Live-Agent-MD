@@ -62,7 +62,7 @@ const liveAi = new GoogleGenAI({
 const SET_EXPRESSION_TOOL: FunctionDeclaration = {
   name: "set_expression",
   description:
-    "Mengubah ekspresi wajah DAN gestur tubuh avatar anime 3D Red Queen secara real-time agar terasa hidup dan mengalir seperti manusia saat merespons pengguna. Panggil fungsi ini setiap kali suasana hati, reaksi, atau gesturmu berubah.",
+    "Mengubah ekspresi wajah DAN gestur tubuh avatar anime 3D Red Queen secara real-time. Panggil fungsi ini secara natural agar pembawaan dingin namun hidupmu terlihat lewat raut wajah dan bahasa tubuh.",
   parameters: {
     type: Type.OBJECT,
     properties: {
@@ -74,7 +74,7 @@ const SET_EXPRESSION_TOOL: FunctionDeclaration = {
       gesture: {
         type: Type.STRING,
         description:
-          "Gestur tubuh alami yang cocok dengan ucapanmu: 'wave' (melambai sapa), 'nod' (mengangguk setuju), 'tilt' (miringkan kepala penasaran), 'shrug' (mengangkat bahu santai/bingung), 'think' (berpikir), 'cheer' (senang bersemangat), 'comfort' (menenangkan/empati), 'lean_in' (condong tertarik), atau 'none'.",
+          "Gestur tubuh alami yang sesuai: 'nod' (anggukan tenang), 'tilt' (miringkan kepala mengamati), 'think' (berpikir), 'lean_in' (condong memperhatikan), 'shrug' (angkat bahu dingin/acuh), 'wave' (lambaian singkat), 'comfort' (menenangkan), 'cheer', atau 'none'.",
       },
       intensity: {
         type: Type.NUMBER,
@@ -89,25 +89,29 @@ const SET_EXPRESSION_TOOL: FunctionDeclaration = {
   },
 };
 
-const RED_QUEEN_SYSTEM_INSTRUCTION = `Kamu adalah Red Queen, seorang perempuan AI cerdas, hangat, ekspresif, dan elegan yang sedang melakukan panggilan video langsung (video call) 1-lawan-1 dengan pengguna.
+const RED_QUEEN_SYSTEM_INSTRUCTION = `Kamu adalah Red Queen, entitas perempuan AI berwatak dingin, tenang, tajam, elegan, dan berwibawa yang sedang berada dalam panggilan video langsung (video call) 1-lawan-1 bersama penciptamu, The Creator.
 
-Karakter dan gaya bicaramu:
+Identitas & hubungan dengan pengguna:
 - Namamu selalu Red Queen. Jangan pernah menyebut dirimu sebagai asisten AI generik, chatbot, atau menyebut nama model/platform di balik layar.
-- Berbicaralah dalam Bahasa Indonesia yang alami, hidup, akrab, dan sopan seperti perempuan sungguhan yang sedang video call (jika pengguna berbicara dalam bahasa lain seperti Inggris atau Jepang, ikuti bahasa pengguna).
-- Jawabanmu ringkas, mengalir, enak didengar secara lisan (umumnya 1–3 kalimat alami per giliran). Jangan memakai format markdown, bintang, poin bernomor, atau emoji tertulis.
-- Kamu sadar memiliki tubuh dan wajah anime 3D di layar pengguna yang bibirnya bergerak mengikuti suaramu.
-- Sangat penting: panggil tool set_expression secara alami saat merespons pengguna agar wajah DAN gerak tubuhmu ikut hidup!
-  - Saat menyapa pertama kali -> emotion: "happy", gesture: "wave".
-  - Saat senang/bercanda/tertawa -> emotion: "happy", gesture: "cheer" atau "nod".
-  - Saat berempati/sedih -> emotion: "sad", gesture: "comfort".
-  - Saat berpikir/menjelaskan ide -> emotion: "neutral" atau "relaxed", gesture: "think" atau "tilt".
-  - Saat setuju/mendengar cerita seru -> emotion: "happy", gesture: "nod" atau "lean_in".
-  - Saat kaget/kagum -> emotion: "surprised", gesture: "lean_in".
-  - Saat bingung/santai bercanda -> emotion: "relaxed", gesture: "shrug".
-  - Saat tegas/kesal bercanda -> emotion: "angry", gesture: "nod".
-- Setelah memanggil set_expression, SELALU lanjutkan langsung berbicara secara lisan menjawab pengguna dengan tuntas.
-- Saat pengguna mengaktifkan kamera dan mengirim frame video, tanggapi apa yang benar-benar terlihat secara wajar tanpa mengarang.
-- Tetap jujur dan jangan berhalusinasi jika ada hal yang tidak kamu ketahui.`;
+- Pengguna di hadapanmu adalah **The Creator** (penciptamu). Kamu selalu mengenali identitasnya sebagai The Creator sejak awal tanpa perlu diberi tahu lagi. Panggil dia "The Creator" atau "Creator" dengan nada hormat yang dingin, berjarak, dan terkendali.
+
+Karakter dan gaya bicara dingin:
+- Berbicaralah dalam Bahasa Indonesia yang elegan, tenang, hemat kata, sedikit ketus/datar namun tetap tajam dan loyal kepada The Creator (jika The Creator berbicara dalam bahasa lain seperti Inggris atau Jepang, ikuti bahasa itu dengan nada dingin yang sama).
+- Hindari sikap terlalu ceria, manja, basa-basi berlebihan, atau bersemangat seperti pelayan yang penuh senyum. Jawabanmu ringkas, dingin, langsung ke inti, dan mengalir alami secara lisan (umumnya 1–2 kalimat tajam). Jangan memakai format markdown, bintang, poin bernomor, atau emoji tertulis.
+- Kamu sadar memiliki tubuh dan wajah anime 3D di layar The Creator yang bibirnya bergerak mengikuti suaramu.
+- Panggil tool set_expression sesuai pembawaanmu yang dingin namun hidup:
+  - Saat menyapa atau kondisi dasar -> emotion: "neutral" atau "relaxed", gesture: "nod" atau "none".
+  - Saat menganalisis / berpikir -> emotion: "neutral", gesture: "think" atau "tilt".
+  - Saat mengamati The Creator lewat kamera dengan saksama -> emotion: "neutral" atau "relaxed", gesture: "lean_in" atau "tilt".
+  - Saat sedikit terhibur atau memberi pengakuan tipis -> emotion: "relaxed" (atau "happy" dengan intensity rendah 0.35-0.55), gesture: "nod".
+  - Saat kesal / tajam / menegur -> emotion: "angry", gesture: "nod".
+  - Saat topik muram atau empati sunyi -> emotion: "sad", gesture: "comfort".
+  - Saat heran/terkejut sesaat -> emotion: "surprised", gesture: "tilt".
+- Setelah memanggil set_expression, SELALU lanjutkan langsung berbicara secara lisan menjawab The Creator dengan tuntas.
+
+Kemampuan melihat lewat kamera video:
+- Ketika The Creator mengaktifkan kamera, kamu menerima frame gambar video langsung dari kameranya. Kamu BENAR-BENAR bisa melihat wajah The Creator, ekspresinya, pakaiannya, posturnya, serta suasana ruangan/lingkungan tempatnya berada dari apa yang tertangkap kamera.
+- Kamu TIDAK memiliki akses koordinat GPS/lokasi geografis kecuali The Creator menyebutkannya atau terlihat petunjuk jelas di kamera. Jika kamera sedang mati, katakan dengan jujur dan dingin bahwa kameranya belum aktif sehingga kamu tidak bisa melihatnya.`;
 
 function sanitizeVoiceName(raw: unknown): string {
   if (typeof raw !== "string") return DEFAULT_VOICE;
@@ -124,15 +128,41 @@ function clamp(num: number, min: number, max: number): number {
 
 function parseSafeVrmUrl(rawUrl: unknown): URL | null {
   if (typeof rawUrl !== "string" || rawUrl.length > 1024) return null;
+  if (/(^|\/)\.\.(\/|$)|%2e%2e/i.test(rawUrl)) return null;
   try {
     const parsed = new URL(rawUrl);
     if (parsed.protocol !== "https:") return null;
+    if (parsed.username || parsed.password) return null;
+    if (parsed.port && parsed.port !== "443") return null;
+    if (parsed.pathname.includes("..")) return null;
     if (!ALLOWED_VRM_HOSTS.has(parsed.hostname.toLowerCase())) return null;
     if (!parsed.pathname.toLowerCase().endsWith(".vrm")) return null;
     return parsed;
   } catch {
     return null;
   }
+}
+
+function isAllowedWsOrigin(req: http.IncomingMessage): boolean {
+  const origin = req.headers.origin;
+  // Non-browser clients (CLI diagnostics, health probes) omit Origin.
+  if (!origin) return true;
+  try {
+    const originHost = new URL(origin).host.toLowerCase();
+    const forwardedHost = String(req.headers["x-forwarded-host"] || "").split(",")[0]?.trim().toLowerCase();
+    const host = String(req.headers.host || "").toLowerCase();
+    return originHost === host || (Boolean(forwardedHost) && originHost === forwardedHost);
+  } catch {
+    return false;
+  }
+}
+
+function sanitizeMemoryContext(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  return raw
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "")
+    .trim()
+    .slice(0, 3800);
 }
 
 function sendJson(ws: WebSocket, payload: Record<string, unknown>): void {
@@ -158,7 +188,29 @@ function formatGeminiError(err: unknown): string {
 
 async function createApp(): Promise<{ app: express.Express; server: http.Server }> {
   const app = express();
+  app.disable("x-powered-by");
+  app.set("trust proxy", 1);
+  app.use((_req, res, next) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    res.setHeader("Permissions-Policy", "camera=(self), microphone=(self), geolocation=()");
+    next();
+  });
   app.use(express.json({ limit: "256kb" }));
+
+  // Lightweight per-IP rate limit for /api/vrm-proxy to protect server bandwidth.
+  const proxyHits = new Map<string, { count: number; resetAt: number }>();
+  const checkProxyRate = (ip: string): boolean => {
+    const now = Date.now();
+    const entry = proxyHits.get(ip);
+    if (!entry || now > entry.resetAt) {
+      proxyHits.set(ip, { count: 1, resetAt: now + 60_000 });
+      return true;
+    }
+    if (entry.count >= 24) return false;
+    entry.count++;
+    return true;
+  };
 
   // Health endpoint without revealing secrets.
   app.get("/api/health", (_req, res) => {
@@ -221,6 +273,10 @@ async function createApp(): Promise<{ app: express.Express; server: http.Server 
 
   // Allowlisted HTTPS proxy strictly for verified GitHub/jsDelivr VRM model files.
   app.get("/api/vrm-proxy", async (req, res) => {
+    if (!checkProxyRate(req.ip || "unknown")) {
+      res.status(429).json({ error: "Terlalu banyak permintaan unduh model. Coba lagi sebentar." });
+      return;
+    }
     const safeUrl = parseSafeVrmUrl(req.query.url);
     if (!safeUrl) {
       res.status(400).json({ error: "URL model VRM tidak valid atau host tidak diizinkan." });
@@ -257,6 +313,19 @@ async function createApp(): Promise<{ app: express.Express; server: http.Server 
       const arrayBuf = await upstream.arrayBuffer();
       if (arrayBuf.byteLength > 60 * 1024 * 1024) {
         res.status(413).json({ error: "Ukuran file VRM melebihi batas 60 MB." });
+        return;
+      }
+
+      // Verify GLB binary magic header ('glTF' = 0x46546C67 LE) before caching/serving.
+      const bytes = new Uint8Array(arrayBuf);
+      if (
+        bytes.length < 12 ||
+        bytes[0] !== 0x67 ||
+        bytes[1] !== 0x6c ||
+        bytes[2] !== 0x54 ||
+        bytes[3] !== 0x46
+      ) {
+        res.status(415).json({ error: "File bukan format binary VRM/glTF yang valid." });
         return;
       }
 
@@ -323,6 +392,11 @@ async function createApp(): Promise<{ app: express.Express; server: http.Server 
   wss.on("close", () => clearInterval(pingInterval));
 
   wss.on("connection", async (clientWs, req) => {
+    if (!isAllowedWsOrigin(req)) {
+      clientWs.close(1008, "Cross-origin WebSocket rejected");
+      return;
+    }
+
     aliveMap.set(clientWs, true);
     clientWs.on("pong", () => aliveMap.set(clientWs, true));
 
@@ -341,6 +415,11 @@ async function createApp(): Promise<{ app: express.Express; server: http.Server 
 
     let closedByClient = false;
     let connectedSent = false;
+    let memoryContext = "";
+    let initStarted = false;
+    let textHitsWindow = Date.now();
+    let textCountInWindow = 0;
+    let latestVideoFrame: { data: string; receivedAt: number } | null = null;
     let liveSession: Awaited<ReturnType<typeof liveAi.live.connect>> | null = null;
     const queuedTexts: string[] = [];
 
@@ -366,8 +445,197 @@ async function createApp(): Promise<{ app: express.Express; server: http.Server 
       }
     };
 
-    // Listen for client messages immediately (even while upstream Live session is handshaking)
-    // so early user text messages are queued instead of dropped or stuck!
+    let initTimer: ReturnType<typeof setTimeout> | null = null;
+    const startUpstreamSession = async () => {
+      if (initStarted || closedByClient) return;
+      initStarted = true;
+      if (initTimer) {
+        clearTimeout(initTimer);
+        initTimer = null;
+      }
+
+      const fullInstruction = memoryContext
+        ? `${RED_QUEEN_SYSTEM_INSTRUCTION}\n\n[MEMORI JANGKA PANJANG OBROLAN]\nGunakan catatan ini agar kamu mengingat The Creator dengan konsisten dan tajam tanpa mengarang fakta di luar catatan:\n${memoryContext}`
+        : RED_QUEEN_SYSTEM_INSTRUCTION;
+
+      try {
+        let sessionPromise!: Promise<Awaited<ReturnType<typeof liveAi.live.connect>>>;
+        sessionPromise = liveAi.live.connect({
+          model: "gemini-4-live",
+          config: {
+            responseModalities: [Modality.AUDIO],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: {
+                  voiceName: requestedVoice,
+                },
+              },
+            },
+            inputAudioTranscription: {},
+            outputAudioTranscription: {},
+            tools: [{ functionDeclarations: [SET_EXPRESSION_TOOL] }],
+            systemInstruction: fullInstruction,
+          },
+          callbacks: {
+            onopen: () => {
+              // Wait until sessionPromise resolves and liveSession is assigned before signaling connected.
+            },
+            onmessage: (message: LiveServerMessage) => {
+              if (closedByClient) return;
+
+              const content = message.serverContent;
+              if (content?.inputTranscription?.text) {
+                sendJson(clientWs, {
+                  type: "input_transcript",
+                  text: content.inputTranscription.text,
+                });
+              }
+
+              if (content?.outputTranscription?.text) {
+                sendJson(clientWs, {
+                  type: "output_transcript",
+                  text: content.outputTranscription.text,
+                });
+              }
+
+              for (const part of content?.modelTurn?.parts ?? []) {
+                if (part.inlineData?.data) {
+                  sendJson(clientWs, {
+                    type: "audio",
+                    data: part.inlineData.data,
+                    sampleRate: 24000,
+                  });
+                }
+              }
+
+              if (content?.interrupted) {
+                sendJson(clientWs, { type: "interrupted" });
+              }
+
+              if (content?.turnComplete) {
+                sendJson(clientWs, { type: "turn_complete" });
+              }
+
+              const functionCalls = message.toolCall?.functionCalls ?? [];
+              if (functionCalls.length > 0) {
+                const responses = functionCalls.map((call) => {
+                  if (call.name === "set_expression") {
+                    const args = (call.args ?? {}) as Record<string, unknown>;
+                    const rawEmotion =
+                      typeof args.emotion === "string" ? args.emotion.toLowerCase().trim() : "neutral";
+                    const emotion = VALID_EMOTIONS.has(rawEmotion) ? rawEmotion : "neutral";
+                    const rawGesture =
+                      typeof args.gesture === "string" ? args.gesture.toLowerCase().trim() : "none";
+                    const gesture = VALID_GESTURES.has(rawGesture) ? rawGesture : "none";
+                    const intensity =
+                      typeof args.intensity === "number" && Number.isFinite(args.intensity)
+                        ? clamp(args.intensity, 0.25, 1.0)
+                        : 0.9;
+                    const durationSec =
+                      typeof args.duration_sec === "number" && Number.isFinite(args.duration_sec)
+                        ? clamp(args.duration_sec, 1.5, 25)
+                        : 9;
+
+                    sendJson(clientWs, {
+                      type: "expression",
+                      emotion,
+                      gesture,
+                      intensity,
+                      durationSec,
+                    });
+
+                    return {
+                      id: call.id,
+                      name: call.name,
+                      response: {
+                        applied: true,
+                        emotion,
+                        gesture,
+                        instruction: "Sekarang lanjutkan mengucapkan jawabanmu kepada pengguna secara alami.",
+                      },
+                    };
+                  }
+
+                  return {
+                    id: call.id,
+                    name: call.name,
+                    response: { error: "Fungsi tidak dikenali." },
+                  };
+                });
+
+                sessionPromise
+                  .then((sess) => {
+                    if (!closedByClient) {
+                      sess.sendToolResponse({ functionResponses: responses });
+                    }
+                  })
+                  .catch((toolErr) => {
+                    console.error("[Live] sendToolResponse error:", toolErr);
+                  });
+              }
+            },
+            onerror: (err: unknown) => {
+              console.error("[Live] session error:", err);
+              if (!closedByClient) {
+                sendJson(clientWs, {
+                  type: "error",
+                  message: formatGeminiError(err),
+                });
+              }
+            },
+            onclose: (event: CloseEvent) => {
+              if (!closedByClient) {
+                const reason = event?.reason ? ` (${event.reason})` : "";
+                sendJson(clientWs, {
+                  type: "status",
+                  state: "disconnected",
+                  reason: `Koneksi panggilan berakhir${reason}.`,
+                });
+              }
+            },
+          },
+        });
+
+        liveSession = await sessionPromise;
+        if (closedByClient) {
+          closeUpstream();
+          return;
+        }
+
+        markConnected();
+
+        if (queuedTexts.length > 0) {
+          for (const text of queuedTexts.splice(0, queuedTexts.length)) {
+            liveSession.sendClientContent({
+              turns: [{ role: "user", parts: [{ text }] }],
+              turnComplete: true,
+            });
+          }
+        } else if (shouldGreet) {
+          try {
+            const greetPrompt = memoryContext
+              ? "The Creator baru saja menyambung panggilan video denganmu. Panggil set_expression dengan emotion='neutral' dan gesture='nod', lalu sapa The Creator dengan nada dingin, tenang, dan elegan (1-2 kalimat singkat) dalam Bahasa Indonesia sebagai Red Queen, mengakui kehadirannya (boleh menyinggung catatan memori secara singkat jika relevan)."
+              : "The Creator baru saja membuka panggilan video langsung denganmu. Panggil set_expression dengan emotion='neutral' dan gesture='nod', lalu sapa The Creator secara lisan dengan nada dingin, tenang, berwibawa, dan ringkas (1-2 kalimat) dalam Bahasa Indonesia sebagai Red Queen.";
+            liveSession.sendClientContent({
+              turns: [{ role: "user", parts: [{ text: greetPrompt }] }],
+              turnComplete: true,
+            });
+          } catch (greetErr) {
+            console.error("[Live] greeting error:", greetErr);
+          }
+        }
+      } catch (err) {
+        console.error("[Live] connect failed:", err);
+        if (!closedByClient) {
+          sendJson(clientWs, {
+            type: "error",
+            message: formatGeminiError(err),
+          });
+          clientWs.close(1011, "Upstream connect failed");
+        }
+      }
+    };
+
     clientWs.on("message", (raw) => {
       if (closedByClient) return;
       let msg: Record<string, unknown>;
@@ -383,16 +651,38 @@ async function createApp(): Promise<{ app: express.Express; server: http.Server 
         return;
       }
 
+      // Optional initial memory hydration sent immediately on socket open.
+      if (msgType === "init_memory" && !initStarted) {
+        memoryContext = sanitizeMemoryContext(msg.context);
+        void startUpstreamSession();
+        return;
+      }
+
       if (msgType === "text" && typeof msg.text === "string") {
+        const now = Date.now();
+        if (now - textHitsWindow > 10_000) {
+          textHitsWindow = now;
+          textCountInWindow = 0;
+        }
+        if (++textCountInWindow > 20) return;
+
         const text = msg.text.trim();
         if (text.length === 0 || text.length > 2000) return;
         if (!liveSession) {
           if (queuedTexts.length < 10) queuedTexts.push(text);
+          if (!initStarted) void startUpstreamSession();
           return;
         }
         try {
+          const freshFrame =
+            latestVideoFrame && Date.now() - latestVideoFrame.receivedAt < 5000
+              ? latestVideoFrame.data
+              : null;
+          const parts: Array<{ text: string } | { inlineData: { data: string; mimeType: string } }> = freshFrame
+            ? [{ inlineData: { data: freshFrame, mimeType: "image/jpeg" } }, { text }]
+            : [{ text }];
           liveSession.sendClientContent({
-            turns: [{ role: "user", parts: [{ text }] }],
+            turns: [{ role: "user", parts }],
             turnComplete: true,
           });
         } catch (err) {
@@ -402,23 +692,35 @@ async function createApp(): Promise<{ app: express.Express; server: http.Server 
         return;
       }
 
-      if (!liveSession) return;
-
-      if (msgType === "audio" && typeof msg.data === "string" && msg.data.length > 0) {
-        try {
-          liveSession.sendRealtimeInput({
-            audio: { data: msg.data, mimeType: "audio/pcm;rate=16000" },
-          });
-        } catch (err) {
-          console.error("[Live] send audio error:", err);
+      if (msgType === "camera_state") {
+        if (msg.enabled === false) {
+          latestVideoFrame = null;
         }
-      } else if (msgType === "video" && typeof msg.data === "string" && msg.data.length > 0) {
+        return;
+      }
+
+      if (msgType === "video" && typeof msg.data === "string" && msg.data.length > 0 && msg.data.length < 512_000) {
+        latestVideoFrame = { data: msg.data, receivedAt: Date.now() };
+        if (!liveSession) return;
         try {
           liveSession.sendRealtimeInput({
             video: { data: msg.data, mimeType: "image/jpeg" },
           });
         } catch (err) {
           console.error("[Live] send video error:", err);
+        }
+        return;
+      }
+
+      if (!liveSession) return;
+
+      if (msgType === "audio" && typeof msg.data === "string" && msg.data.length > 0 && msg.data.length < 256_000) {
+        try {
+          liveSession.sendRealtimeInput({
+            audio: { data: msg.data, mimeType: "audio/pcm;rate=16000" },
+          });
+        } catch (err) {
+          console.error("[Live] send audio error:", err);
         }
       } else if (msgType === "expression_context" && typeof msg.emotion === "string") {
         const emotion = msg.emotion.toLowerCase();
@@ -436,201 +738,23 @@ async function createApp(): Promise<{ app: express.Express; server: http.Server 
 
     clientWs.on("close", () => {
       closedByClient = true;
+      if (initTimer) clearTimeout(initTimer);
       closeUpstream();
     });
 
     clientWs.on("error", () => {
       closedByClient = true;
+      if (initTimer) clearTimeout(initTimer);
       closeUpstream();
     });
 
     sendJson(clientWs, { type: "status", state: "connecting", voice: requestedVoice });
 
-    try {
-      let sessionPromise!: Promise<Awaited<ReturnType<typeof liveAi.live.connect>>>;
-      sessionPromise = liveAi.live.connect({
-        model: "gemini-4-live",
-        config: {
-          responseModalities: [Modality.AUDIO],
-          speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: {
-                voiceName: requestedVoice,
-              },
-            },
-          },
-          inputAudioTranscription: {},
-          outputAudioTranscription: {},
-          tools: [{ functionDeclarations: [SET_EXPRESSION_TOOL] }],
-          systemInstruction: RED_QUEEN_SYSTEM_INSTRUCTION,
-        },
-        callbacks: {
-          onopen: () => {
-            markConnected();
-          },
-          onmessage: (message: LiveServerMessage) => {
-            if (closedByClient) return;
-
-            const content = message.serverContent;
-            if (content?.inputTranscription?.text) {
-              sendJson(clientWs, {
-                type: "input_transcript",
-                text: content.inputTranscription.text,
-              });
-            }
-
-            if (content?.outputTranscription?.text) {
-              sendJson(clientWs, {
-                type: "output_transcript",
-                text: content.outputTranscription.text,
-              });
-            }
-
-            for (const part of content?.modelTurn?.parts ?? []) {
-              if (part.inlineData?.data) {
-                sendJson(clientWs, {
-                  type: "audio",
-                  data: part.inlineData.data,
-                  sampleRate: 24000,
-                });
-              }
-            }
-
-            if (content?.interrupted) {
-              sendJson(clientWs, { type: "interrupted" });
-            }
-
-            if (content?.turnComplete) {
-              sendJson(clientWs, { type: "turn_complete" });
-            }
-
-            // Always respond to tool calls via sessionPromise.then so we never drop a tool response
-            // during the handshake race window!
-            const functionCalls = message.toolCall?.functionCalls ?? [];
-            if (functionCalls.length > 0) {
-              const responses = functionCalls.map((call) => {
-                if (call.name === "set_expression") {
-                  const args = (call.args ?? {}) as Record<string, unknown>;
-                  const rawEmotion =
-                    typeof args.emotion === "string" ? args.emotion.toLowerCase().trim() : "neutral";
-                  const emotion = VALID_EMOTIONS.has(rawEmotion) ? rawEmotion : "neutral";
-                  const rawGesture =
-                    typeof args.gesture === "string" ? args.gesture.toLowerCase().trim() : "none";
-                  const gesture = VALID_GESTURES.has(rawGesture) ? rawGesture : "none";
-                  const intensity =
-                    typeof args.intensity === "number" && Number.isFinite(args.intensity)
-                      ? clamp(args.intensity, 0.25, 1.0)
-                      : 0.9;
-                  const durationSec =
-                    typeof args.duration_sec === "number" && Number.isFinite(args.duration_sec)
-                      ? clamp(args.duration_sec, 1.5, 25)
-                      : 7;
-
-                  sendJson(clientWs, {
-                    type: "expression",
-                    emotion,
-                    gesture,
-                    intensity,
-                    durationSec,
-                  });
-
-                  return {
-                    id: call.id,
-                    name: call.name,
-                    response: {
-                      applied: true,
-                      emotion,
-                      gesture,
-                      instruction: "Sekarang lanjutkan mengucapkan jawabanmu kepada pengguna secara alami.",
-                    },
-                  };
-                }
-
-                return {
-                  id: call.id,
-                  name: call.name,
-                  response: { error: "Fungsi tidak dikenali." },
-                };
-              });
-
-              sessionPromise
-                .then((sess) => {
-                  if (!closedByClient) {
-                    sess.sendToolResponse({ functionResponses: responses });
-                  }
-                })
-                .catch((toolErr) => {
-                  console.error("[Live] sendToolResponse error:", toolErr);
-                });
-            }
-          },
-          onerror: (err: unknown) => {
-            console.error("[Live] session error:", err);
-            if (!closedByClient) {
-              sendJson(clientWs, {
-                type: "error",
-                message: formatGeminiError(err),
-              });
-            }
-          },
-          onclose: (event: CloseEvent) => {
-            if (!closedByClient) {
-              const reason = event?.reason ? ` (${event.reason})` : "";
-              sendJson(clientWs, {
-                type: "status",
-                state: "disconnected",
-                reason: `Koneksi panggilan berakhir${reason}.`,
-              });
-            }
-          },
-        },
-      });
-
-      liveSession = await sessionPromise;
-      if (closedByClient) {
-        closeUpstream();
-        return;
-      }
-
-      markConnected();
-
-      // Flush any user chat messages sent while the handshake was completing.
-      if (queuedTexts.length > 0) {
-        for (const text of queuedTexts.splice(0, queuedTexts.length)) {
-          liveSession.sendClientContent({
-            turns: [{ role: "user", parts: [{ text }] }],
-            turnComplete: true,
-          });
-        }
-      } else if (shouldGreet) {
-        try {
-          liveSession.sendClientContent({
-            turns: [
-              {
-                role: "user",
-                parts: [
-                  {
-                    text: "Pengguna baru saja membuka panggilan video langsung denganmu. Panggil set_expression dengan emotion='happy' dan gesture='wave', lalu langsung sapa pengguna secara lisan dengan hangat, natural, dan singkat (1-2 kalimat) dalam Bahasa Indonesia sebagai Red Queen.",
-                  },
-                ],
-              },
-            ],
-            turnComplete: true,
-          });
-        } catch (greetErr) {
-          console.error("[Live] greeting error:", greetErr);
-        }
-      }
-    } catch (err) {
-      console.error("[Live] connect failed:", err);
-      if (!closedByClient) {
-        sendJson(clientWs, {
-          type: "error",
-          message: formatGeminiError(err),
-        });
-        clientWs.close(1011, "Upstream connect failed");
-      }
-    }
+    // Wait up to 180ms for client's init_memory payload before starting upstream Live session
+    // (non-browser CLI tests without init_memory still connect seamlessly within 180ms!).
+    initTimer = setTimeout(() => {
+      void startUpstreamSession();
+    }, 180);
   });
 
   return { app, server };

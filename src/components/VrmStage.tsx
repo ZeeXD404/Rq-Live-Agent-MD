@@ -30,6 +30,22 @@ interface VrmStageProps {
   }) => void;
 }
 
+interface CachedVrmBones {
+  hips: THREE.Object3D | null;
+  spine: THREE.Object3D | null;
+  chest: THREE.Object3D | null;
+  neck: THREE.Object3D | null;
+  head: THREE.Object3D | null;
+  leftShoulder: THREE.Object3D | null;
+  rightShoulder: THREE.Object3D | null;
+  leftUpperArm: THREE.Object3D | null;
+  rightUpperArm: THREE.Object3D | null;
+  leftLowerArm: THREE.Object3D | null;
+  rightLowerArm: THREE.Object3D | null;
+  leftHand: THREE.Object3D | null;
+  rightHand: THREE.Object3D | null;
+}
+
 const _camPosTarget = new THREE.Vector3();
 const _camLookTarget = new THREE.Vector3();
 const _headWorldPos = new THREE.Vector3();
@@ -51,16 +67,19 @@ function detectSoftwareGl(): boolean {
   }
 }
 
-function createStudioBackdropShader(): THREE.ShaderMaterial {
+/**
+ * Pure black studio backdrop dome with only a whisper-quiet silhouette halo
+ * so the character stands out cleanly against obsidian black.
+ */
+function createBlackStudioBackdropShader(): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     depthWrite: false,
     side: THREE.BackSide,
     uniforms: {
-      uTop: { value: new THREE.Color("#11080c") },
-      uMid: { value: new THREE.Color("#2b0d16") },
-      uGlow: { value: new THREE.Color("#9e1c36") },
-      uBottom: { value: new THREE.Color("#0c0609") },
-      uEmotionTint: { value: new THREE.Color("#9e1c36") },
+      uTop: { value: new THREE.Color("#000000") },
+      uMid: { value: new THREE.Color("#050507") },
+      uBottom: { value: new THREE.Color("#000000") },
+      uEmotionTint: { value: new THREE.Color("#3b0c18") },
       uSpeakingBoost: { value: 0.0 },
     },
     vertexShader: `
@@ -74,23 +93,19 @@ function createStudioBackdropShader(): THREE.ShaderMaterial {
     fragmentShader: `
       uniform vec3 uTop;
       uniform vec3 uMid;
-      uniform vec3 uGlow;
       uniform vec3 uBottom;
       uniform vec3 uEmotionTint;
       uniform float uSpeakingBoost;
       varying vec3 vWorldDir;
       void main() {
         float y = vWorldDir.y;
-        vec3 base = mix(uBottom, uMid, smoothstep(-0.45, 0.08, y));
-        base = mix(base, uTop, smoothstep(0.08, 0.65, y));
+        vec3 base = mix(uBottom, uMid, smoothstep(-0.5, 0.05, y));
+        base = mix(base, uTop, smoothstep(0.05, 0.65, y));
 
-        // Soft crimson studio halo directly behind her head and shoulders.
-        vec3 haloDir = normalize(vec3(0.0, 0.02, -1.0));
-        float halo = pow(max(0.0, dot(vWorldDir, haloDir)), 2.4);
-        float innerHalo = pow(max(0.0, dot(vWorldDir, haloDir)), 8.0);
-        vec3 glowColor = mix(uGlow, uEmotionTint, 0.5);
-        base += glowColor * halo * (0.48 + uSpeakingBoost * 0.28);
-        base += vec3(0.45, 0.06, 0.14) * innerHalo * 0.35;
+        // Ultra-subtle studio separation halo behind head/shoulders on pure black.
+        vec3 haloDir = normalize(vec3(0.0, 0.03, -1.0));
+        float halo = pow(max(0.0, dot(vWorldDir, haloDir)), 5.0);
+        base += uEmotionTint * halo * (0.14 + uSpeakingBoost * 0.14);
 
         gl_FragColor = vec4(base, 1.0);
         #include <tonemapping_fragment>
@@ -100,32 +115,15 @@ function createStudioBackdropShader(): THREE.ShaderMaterial {
   });
 }
 
-function createStudioFloorTexture(): THREE.CanvasTexture {
-  const size = 256;
-  const cvs = document.createElement("canvas");
-  cvs.width = size;
-  cvs.height = size;
-  const ctx = cvs.getContext("2d")!;
-  const grad = ctx.createRadialGradient(size / 2, size / 2, 10, size / 2, size / 2, size / 2);
-  grad.addColorStop(0, "rgba(42, 14, 22, 0.95)");
-  grad.addColorStop(0.55, "rgba(18, 8, 12, 0.65)");
-  grad.addColorStop(1, "rgba(10, 5, 8, 0.0)");
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, size, size);
-  const tex = new THREE.CanvasTexture(cvs);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
-
 function createContactShadowTexture(): THREE.CanvasTexture {
-  const size = 256;
+  const size = 128;
   const cvs = document.createElement("canvas");
   cvs.width = size;
   cvs.height = size;
   const ctx = cvs.getContext("2d")!;
-  const grad = ctx.createRadialGradient(size / 2, size / 2, 12, size / 2, size / 2, size / 2);
-  grad.addColorStop(0, "rgba(0, 0, 0, 0.65)");
-  grad.addColorStop(0.55, "rgba(0, 0, 0, 0.28)");
+  const grad = ctx.createRadialGradient(size / 2, size / 2, 8, size / 2, size / 2, size / 2);
+  grad.addColorStop(0, "rgba(0, 0, 0, 0.72)");
+  grad.addColorStop(0.6, "rgba(0, 0, 0, 0.25)");
   grad.addColorStop(1, "rgba(0, 0, 0, 0.0)");
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, size, size);
@@ -134,38 +132,34 @@ function createContactShadowTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-function setVrmNaturalRestPose(vrm: VRM): void {
-  const humanoid = vrm.humanoid;
-  if (!humanoid) return;
+function cacheVrmBones(vrm: VRM): CachedVrmBones {
+  const h = vrm.humanoid;
+  return {
+    hips: h?.getNormalizedBoneNode("hips") ?? null,
+    spine: h?.getNormalizedBoneNode("spine") ?? null,
+    chest: h?.getNormalizedBoneNode("chest") ?? null,
+    neck: h?.getNormalizedBoneNode("neck") ?? null,
+    head: h?.getNormalizedBoneNode("head") ?? null,
+    leftShoulder: h?.getNormalizedBoneNode("leftShoulder") ?? null,
+    rightShoulder: h?.getNormalizedBoneNode("rightShoulder") ?? null,
+    leftUpperArm: h?.getNormalizedBoneNode("leftUpperArm") ?? null,
+    rightUpperArm: h?.getNormalizedBoneNode("rightUpperArm") ?? null,
+    leftLowerArm: h?.getNormalizedBoneNode("leftLowerArm") ?? null,
+    rightLowerArm: h?.getNormalizedBoneNode("rightLowerArm") ?? null,
+    leftHand: h?.getNormalizedBoneNode("leftHand") ?? null,
+    rightHand: h?.getNormalizedBoneNode("rightHand") ?? null,
+  };
+}
 
-  // Lower arms from T-pose into a relaxed, natural standing video-call posture.
-  const leftUpperArm = humanoid.getNormalizedBoneNode("leftUpperArm");
-  const rightUpperArm = humanoid.getNormalizedBoneNode("rightUpperArm");
-  const leftLowerArm = humanoid.getNormalizedBoneNode("leftLowerArm");
-  const rightLowerArm = humanoid.getNormalizedBoneNode("rightLowerArm");
-  const leftHand = humanoid.getNormalizedBoneNode("leftHand");
-  const rightHand = humanoid.getNormalizedBoneNode("rightHand");
-
+function setVrmNaturalRestPose(bones: CachedVrmBones): void {
   // In normalized VRM space (+Z forward), left arm extends along +X so +Z rotation lowers it,
   // and right arm extends along -X so -Z rotation lowers it.
-  if (leftUpperArm) {
-    leftUpperArm.rotation.set(0.06, 0.05, 1.24);
-  }
-  if (rightUpperArm) {
-    rightUpperArm.rotation.set(0.06, -0.05, -1.24);
-  }
-  if (leftLowerArm) {
-    leftLowerArm.rotation.set(0.04, 0.18, 0.12);
-  }
-  if (rightLowerArm) {
-    rightLowerArm.rotation.set(0.04, -0.18, -0.12);
-  }
-  if (leftHand) {
-    leftHand.rotation.set(0, 0, 0.06);
-  }
-  if (rightHand) {
-    rightHand.rotation.set(0, 0, -0.06);
-  }
+  if (bones.leftUpperArm) bones.leftUpperArm.rotation.set(0.06, 0.05, 1.24);
+  if (bones.rightUpperArm) bones.rightUpperArm.rotation.set(0.06, -0.05, -1.24);
+  if (bones.leftLowerArm) bones.leftLowerArm.rotation.set(0.04, 0.18, 0.12);
+  if (bones.rightLowerArm) bones.rightLowerArm.rotation.set(0.04, -0.18, -0.12);
+  if (bones.leftHand) bones.leftHand.rotation.set(0, 0, 0.06);
+  if (bones.rightHand) bones.rightHand.rotation.set(0, 0, -0.06);
 }
 
 export function VrmStage({
@@ -208,13 +202,12 @@ export function VrmStage({
 
     const isSoftwareGl = detectSoftwareGl();
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color("#0e070a");
-    scene.fog = new THREE.FogExp2("#12080c", 0.065);
+    scene.background = new THREE.Color("#000000");
 
     const width = container.clientWidth || window.innerWidth;
     const height = container.clientHeight || window.innerHeight;
 
-    const camera = new THREE.PerspectiveCamera(28, width / height, 0.1, 40);
+    const camera = new THREE.PerspectiveCamera(28, width / height, 0.1, 35);
     camera.position.set(0, 1.38, 1.68);
     camera.lookAt(0, 1.32, 0);
 
@@ -222,18 +215,21 @@ export function VrmStage({
       antialias: !isSoftwareGl,
       powerPreference: "high-performance",
       alpha: false,
+      stencil: false,
     });
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.08;
-    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+    renderer.toneMappingExposure = 1.06;
+    // Cap DPR at 1.5 to keep drag/orbit crisp and ultra-smooth on HiDPI displays.
+    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 1.5));
     renderer.setSize(width, height);
-    renderer.shadowMap.enabled = !isSoftwareGl;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // Use lightweight contact shadow texture instead of heavy dynamic shadow map passes during drag.
+    renderer.shadowMap.enabled = false;
     renderer.domElement.setAttribute("data-testid", "red-queen-canvas");
     renderer.domElement.style.display = "block";
     renderer.domElement.style.width = "100%";
     renderer.domElement.style.height = "100%";
+    renderer.domElement.style.touchAction = "none";
 
     container.innerHTML = "";
     container.appendChild(renderer.domElement);
@@ -248,112 +244,84 @@ export function VrmStage({
     renderer.domElement.addEventListener("webglcontextlost", onContextLost);
     renderer.domElement.addEventListener("webglcontextrestored", onContextRestored);
 
-    // Studio PBR environment reflection map.
+    // Lightweight PBR environment reflections.
     const pmremGenerator = new THREE.PMREMGenerator(renderer);
     const envTarget = pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
     scene.environment = envTarget.texture;
     pmremGenerator.dispose();
 
-    // Crimson studio backdrop dome.
-    const backdropGeo = new THREE.SphereGeometry(18, 32, 24);
-    const backdropMat = createStudioBackdropShader();
+    // Pure black studio backdrop dome.
+    const backdropGeo = new THREE.SphereGeometry(16, 24, 16);
+    const backdropMat = createBlackStudioBackdropShader();
     const backdropMesh = new THREE.Mesh(backdropGeo, backdropMat);
     scene.add(backdropMesh);
 
-    // Radial alpha-fading obsidian studio floor that blends seamlessly into the crimson backdrop.
-    const floorTex = createStudioFloorTexture();
-    const floorGeo = new THREE.CircleGeometry(3.6, 64);
-    floorGeo.rotateX(-Math.PI / 2);
-    const floorMat = new THREE.MeshBasicMaterial({
-      map: floorTex,
-      transparent: true,
-      depthWrite: false,
-    });
-    const floorMesh = new THREE.Mesh(floorGeo, floorMat);
-    scene.add(floorMesh);
-
-    const ringGeo = new THREE.RingGeometry(0.62, 0.655, 64);
+    // Crisp minimalist crimson ground ring on black void.
+    const ringGeo = new THREE.RingGeometry(0.6, 0.625, 48);
     ringGeo.rotateX(-Math.PI / 2);
     const ringMat = new THREE.MeshBasicMaterial({
       color: 0xc8233c,
       transparent: true,
-      opacity: 0.48,
+      opacity: 0.42,
       depthWrite: false,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
     });
     const ringMesh = new THREE.Mesh(ringGeo, ringMat);
-    ringMesh.position.y = 0.02;
+    ringMesh.position.y = 0.015;
     scene.add(ringMesh);
 
-    const outerRingGeo = new THREE.RingGeometry(1.18, 1.195, 64);
+    const outerRingGeo = new THREE.RingGeometry(1.14, 1.15, 48);
     outerRingGeo.rotateX(-Math.PI / 2);
     const outerRingMat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
       transparent: true,
-      opacity: 0.09,
+      opacity: 0.08,
       depthWrite: false,
-      polygonOffset: true,
-      polygonOffsetFactor: -2,
     });
     const outerRingMesh = new THREE.Mesh(outerRingGeo, outerRingMat);
-    outerRingMesh.position.y = 0.025;
+    outerRingMesh.position.y = 0.018;
     scene.add(outerRingMesh);
 
     const shadowTex = createContactShadowTexture();
-    const contactShadowGeo = new THREE.CircleGeometry(0.55, 32);
+    const contactShadowGeo = new THREE.CircleGeometry(0.54, 24);
     contactShadowGeo.rotateX(-Math.PI / 2);
     const contactShadowMat = new THREE.MeshBasicMaterial({
       map: shadowTex,
       transparent: true,
-      opacity: 0.55,
+      opacity: 0.72,
       depthWrite: false,
     });
     const contactShadow = new THREE.Mesh(contactShadowGeo, contactShadowMat);
-    contactShadow.position.y = 0.012;
+    contactShadow.position.y = 0.01;
     scene.add(contactShadow);
 
-    // Balanced 3-point warm/cool/crimson studio lighting rig.
-    const hemiLight = new THREE.HemisphereLight(0xd9d7e8, 0x261218, 0.95);
+    // Clean 3-point lighting tailored for pure black studio backdrop.
+    const hemiLight = new THREE.HemisphereLight(0xe6e4f0, 0x161214, 1.0);
     scene.add(hemiLight);
 
-    const keyLight = new THREE.DirectionalLight(0xfff1e8, 1.65);
-    keyLight.position.set(1.6, 2.5, 2.2);
-    if (!isSoftwareGl) {
-      keyLight.castShadow = true;
-      keyLight.shadow.mapSize.set(1024, 1024);
-      keyLight.shadow.camera.near = 0.5;
-      keyLight.shadow.camera.far = 8;
-      keyLight.shadow.camera.left = -1.6;
-      keyLight.shadow.camera.right = 1.6;
-      keyLight.shadow.camera.top = 2.4;
-      keyLight.shadow.camera.bottom = -0.2;
-      keyLight.shadow.bias = -0.0005;
-      keyLight.shadow.normalBias = 0.02;
-    }
+    const keyLight = new THREE.DirectionalLight(0xfff4ec, 1.55);
+    keyLight.position.set(1.5, 2.4, 2.2);
     scene.add(keyLight);
 
-    const fillLight = new THREE.DirectionalLight(0x9cb4d4, 0.65);
+    const fillLight = new THREE.DirectionalLight(0x9fb8db, 0.7);
     fillLight.position.set(-2.0, 1.6, 1.8);
     scene.add(fillLight);
 
-    // Signature crimson rim light highlighting hair & shoulders.
-    const rimLight = new THREE.DirectionalLight(0xe11d48, 1.35);
-    rimLight.position.set(0.6, 2.2, -2.2);
+    // Crisp rim light separates dark hair and outfit sharply against pure black.
+    const rimLight = new THREE.DirectionalLight(0xf43f5e, 2.25);
+    rimLight.position.set(0.4, 2.2, -2.2);
     scene.add(rimLight);
 
-    // Reusable look-at target object for VRM eye tracking.
     const lookAtTarget = new THREE.Object3D();
     lookAtTarget.position.set(0, 1.4, 2.0);
     scene.add(lookAtTarget);
 
-    // Subtle floating crimson dust motes (InstancedMesh, zero allocations per frame).
-    const particleCount = 26;
-    const moteGeo = new THREE.OctahedronGeometry(0.014, 0);
+    // Minimalist ambient embers (InstancedMesh, lightweight count = 16).
+    const particleCount = 16;
+    const moteGeo = new THREE.OctahedronGeometry(0.011, 0);
     const moteMat = new THREE.MeshBasicMaterial({
-      color: 0xe63b56,
+      color: 0xd82848,
       transparent: true,
-      opacity: 0.42,
+      opacity: 0.36,
       depthWrite: false,
     });
     const motes = new THREE.InstancedMesh(moteGeo, moteMat, particleCount);
@@ -362,11 +330,11 @@ export function VrmStage({
     const dummy = new THREE.Object3D();
     for (let i = 0; i < particleCount; i++) {
       const seed = {
-        x: (Math.sin(i * 12.9898) * 0.5) * 3.6,
-        y: 0.35 + ((i * 0.13) % 2.1),
-        z: -0.9 - (Math.abs(Math.cos(i * 4.13)) * 1.4),
-        s: 0.6 + ((i * 0.37) % 1.1),
-        p: i * 0.9,
+        x: Math.sin(i * 12.9898) * 1.65,
+        y: 0.4 + ((i * 0.17) % 1.9),
+        z: -0.9 - Math.abs(Math.cos(i * 4.13)) * 1.3,
+        s: 0.55 + ((i * 0.31) % 0.9),
+        p: i * 1.1,
       };
       moteSeeds.push(seed);
       dummy.position.set(seed.x, seed.y, seed.z);
@@ -379,6 +347,7 @@ export function VrmStage({
 
     // Runtime VRM state.
     let currentVrm: VRM | null = null;
+    let cachedBones: CachedVrmBones | null = null;
     let loadTicket = 0;
     let headRestY = 1.38;
     let modelHeight = 1.56;
@@ -392,9 +361,14 @@ export function VrmStage({
     let isDragging = false;
     let dragStartX = 0;
     let dragStartYaw = 0;
-    const emotionTintTarget = new THREE.Color("#9e1c36");
+    let canvasRect = renderer.domElement.getBoundingClientRect();
+    const emotionTintTarget = new THREE.Color("#3b0c18");
     let camInitialized = false;
     let lastGestureId = -1;
+    let lastDomEmotion = "";
+    let lastDomMotion = "";
+    let lastDomSpeaking = "";
+    let frameCounter = 0;
 
     const loader = new GLTFLoader();
     loader.register((parser) => new VRMLoaderPlugin(parser));
@@ -404,32 +378,30 @@ export function VrmStage({
         scene.remove(currentVrm.scene);
         VRMUtils.deepDispose(currentVrm.scene);
         currentVrm = null;
+        cachedBones = null;
       }
     };
 
-    const computeModelMetrics = (vrm: VRM) => {
+    const computeModelMetrics = (vrm: VRM, bones: CachedVrmBones) => {
       vrm.scene.updateMatrixWorld(true);
       _box.setFromObject(vrm.scene);
       _box.getSize(_size);
       modelHeight = Math.max(0.8, _size.y);
 
-      const headBone = vrm.humanoid?.getNormalizedBoneNode("head");
-      if (headBone) {
-        headBone.getWorldPosition(_headWorldPos);
+      if (bones.head) {
+        bones.head.getWorldPosition(_headWorldPos);
         headRestY = _headWorldPos.y;
       } else {
         headRestY = modelHeight * 0.86;
       }
 
-      // Ground feet strictly at y = 0.
       const minY = _box.min.y;
       if (Number.isFinite(minY) && Math.abs(minY) > 0.005) {
         vrm.scene.position.y -= minY;
         headRestY -= minY;
       }
 
-      const hipsBone = vrm.humanoid?.getNormalizedBoneNode("hips");
-      hipsRestY = hipsBone ? hipsBone.position.y : 0;
+      hipsRestY = bones.hips ? bones.hips.position.y : 0;
     };
 
     const loadVrmFromCandidates = async (candidates: string[], ticket: number) => {
@@ -468,29 +440,36 @@ export function VrmStage({
           }
 
           VRMUtils.removeUnnecessaryVertices(vrm.scene);
+          try {
+            VRMUtils.combineSkeletons(vrm.scene);
+          } catch {
+            // Safe fallback if a VRM uses non-standard skeleton hierarchy.
+          }
           VRMUtils.rotateVRM0(vrm);
 
           vrm.scene.traverse((obj) => {
-            obj.frustumCulled = false;
+            obj.frustumCulled = true;
             if ((obj as THREE.Mesh).isMesh) {
               const mesh = obj as THREE.Mesh;
-              mesh.castShadow = !isSoftwareGl;
-              mesh.receiveShadow = !isSoftwareGl;
+              mesh.castShadow = false;
+              mesh.receiveShadow = false;
             }
           });
 
           disposeCurrentVrm();
           currentVrm = vrm;
+          cachedBones = cacheVrmBones(vrm);
           vrm.scene.position.set(0, 0, 0);
           scene.add(vrm.scene);
 
-          setVrmNaturalRestPose(vrm);
-          computeModelMetrics(vrm);
+          setVrmNaturalRestPose(cachedBones);
+          computeModelMetrics(vrm, cachedBones);
+          vrm.springBoneManager?.reset();
+
           if (vrm.lookAt) {
             vrm.lookAt.target = lookAtTarget;
           }
 
-          // Snap camera immediately on first model load so opening frame is framed perfectly.
           camInitialized = false;
           orbitYaw = 0;
           renderer.domElement.setAttribute("data-vrm-loaded", "true");
@@ -538,33 +517,44 @@ export function VrmStage({
     loadModelFnRef.current = triggerLoadModel;
     triggerLoadModel(modelUrl);
 
-    // Pointer tracking for natural eye gaze + horizontal drag to orbit slightly.
+    // Zero-reflow pointer tracking using cached canvasRect + pointer capture for buttery-smooth orbit dragging.
     const onPointerMove = (e: PointerEvent) => {
-      const rect = renderer.domElement.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return;
-      pointerX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-      pointerY = -(((e.clientY - rect.top) / rect.height) * 2 - 1);
+      if (canvasRect.width <= 0 || canvasRect.height <= 0) return;
+      pointerX = ((e.clientX - canvasRect.left) / canvasRect.width) * 2 - 1;
+      pointerY = -(((e.clientY - canvasRect.top) / canvasRect.height) * 2 - 1);
 
       if (isDragging) {
         const dx = e.clientX - dragStartX;
-        orbitYaw = THREE.MathUtils.clamp(dragStartYaw - dx * 0.0055, -0.75, 0.75);
+        orbitYaw = THREE.MathUtils.clamp(dragStartYaw - dx * 0.006, -1.25, 1.25);
       }
     };
 
     const onPointerDown = (e: PointerEvent) => {
-      if (e.button !== 0) return;
+      if (e.button !== 0 && e.pointerType === "mouse") return;
       isDragging = true;
       dragStartX = e.clientX;
       dragStartYaw = orbitYaw;
+      try {
+        renderer.domElement.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore if unsupported
+      }
     };
 
-    const onPointerUp = () => {
+    const onPointerUp = (e: PointerEvent) => {
+      if (!isDragging) return;
       isDragging = false;
+      try {
+        renderer.domElement.releasePointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
     };
 
-    renderer.domElement.addEventListener("pointermove", onPointerMove);
-    renderer.domElement.addEventListener("pointerdown", onPointerDown);
-    window.addEventListener("pointerup", onPointerUp);
+    renderer.domElement.addEventListener("pointermove", onPointerMove, { passive: true });
+    renderer.domElement.addEventListener("pointerdown", onPointerDown, { passive: true });
+    renderer.domElement.addEventListener("pointerup", onPointerUp, { passive: true });
+    renderer.domElement.addEventListener("pointercancel", onPointerUp, { passive: true });
 
     const onResize = () => {
       const w = container.clientWidth || window.innerWidth;
@@ -572,14 +562,14 @@ export function VrmStage({
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
+      canvasRect = renderer.domElement.getBoundingClientRect();
     };
-    window.addEventListener("resize", onResize);
+    window.addEventListener("resize", onResize, { passive: true });
 
     if (!isSoftwareGl) {
       renderer.compile(scene, camera);
     }
 
-    // Software-WebGL-safe frame pacing using fenceSync + 80ms cooldown.
     let disposed = false;
     let frameId = 0;
     let lastTime = performance.now();
@@ -616,6 +606,7 @@ export function VrmStage({
       const dt = Math.min(0.08, Math.max(0.001, (now - lastTime) / 1000));
       lastTime = now;
       elapsed += dt;
+      frameCounter++;
 
       const audioFrame = sampleAudioFrameRef.current(dt);
       const { visemes, energy, speaking, centroid, syllableAccent, micLevel, isThinking, pendingGesture } = audioFrame;
@@ -634,51 +625,53 @@ export function VrmStage({
             ? "listening"
             : "idle";
 
-      // Update studio halo hue subtly with emotion + speaking energy.
+      // Subtle silhouette glow shift behind avatar on pure black.
       switch (emotion) {
         case "happy":
-          emotionTintTarget.set("#c22846");
+          emotionTintTarget.set("#4f1224");
           break;
         case "sad":
-          emotionTintTarget.set("#2f2a54");
+          emotionTintTarget.set("#191730");
           break;
         case "angry":
-          emotionTintTarget.set("#c51e1e");
+          emotionTintTarget.set("#5c0f15");
           break;
         case "surprised":
-          emotionTintTarget.set("#ad2e60");
+          emotionTintTarget.set("#4b142d");
           break;
         case "relaxed":
-          emotionTintTarget.set("#772242");
+          emotionTintTarget.set("#2e101c");
           break;
         default:
-          emotionTintTarget.set("#9e1c36");
+          emotionTintTarget.set("#360b16");
           break;
       }
       backdropMat.uniforms.uEmotionTint.value.lerp(emotionTintTarget, 1 - Math.exp(-3.5 * dt));
       backdropMat.uniforms.uSpeakingBoost.value = THREE.MathUtils.damp(
         backdropMat.uniforms.uSpeakingBoost.value,
         energy,
-        12,
+        10,
         dt,
       );
 
-      // Gentle floating dust motes.
-      for (let i = 0; i < particleCount; i++) {
-        const seed = moteSeeds[i];
-        dummy.position.set(
-          seed.x + Math.sin(elapsed * 0.35 + seed.p) * 0.08,
-          seed.y + Math.sin(elapsed * 0.55 + seed.p) * 0.14,
-          seed.z,
-        );
-        dummy.rotation.set(elapsed * 0.25 + seed.p, elapsed * 0.35, 0);
-        dummy.scale.setScalar(seed.s * (0.85 + Math.sin(elapsed * 1.1 + seed.p) * 0.15));
-        dummy.updateMatrix();
-        motes.setMatrixAt(i, dummy.matrix);
+      // Update lightweight ambient dust motes every 2nd frame while idle (skip during active drag!).
+      if (!isDragging && frameCounter % 2 === 0) {
+        for (let i = 0; i < particleCount; i++) {
+          const seed = moteSeeds[i];
+          dummy.position.set(
+            seed.x + Math.sin(elapsed * 0.35 + seed.p) * 0.08,
+            seed.y + Math.sin(elapsed * 0.55 + seed.p) * 0.12,
+            seed.z,
+          );
+          dummy.rotation.set(elapsed * 0.25 + seed.p, elapsed * 0.32, 0);
+          dummy.scale.setScalar(seed.s * (0.88 + Math.sin(elapsed * 1.1 + seed.p) * 0.12));
+          dummy.updateMatrix();
+          motes.setMatrixAt(i, dummy.matrix);
+        }
+        motes.instanceMatrix.needsUpdate = true;
       }
-      motes.instanceMatrix.needsUpdate = true;
 
-      // Update camera target from framing preset.
+      // Camera target from framing preset.
       const preset = cameraPresetRef.current;
       let dist = 1.52;
       let lookY = headRestY - 0.06;
@@ -693,13 +686,12 @@ export function VrmStage({
         lookY = modelHeight * 0.52;
         camY = modelHeight * 0.56;
       } else {
-        // portrait (video call framing: comfortable headroom above hair ribbon, chest-up!)
         dist = Math.max(1.54, modelHeight * 1.05);
         lookY = headRestY - modelHeight * 0.04;
         camY = headRestY + modelHeight * 0.02;
       }
 
-      const subtleBreathingCamY = Math.sin(elapsed * 0.85) * 0.006;
+      const subtleBreathingCamY = isDragging ? 0 : Math.sin(elapsed * 0.85) * 0.005;
       _camPosTarget.set(
         Math.sin(orbitYaw) * dist,
         camY + subtleBreathingCamY,
@@ -712,15 +704,16 @@ export function VrmStage({
         camera.lookAt(_camLookTarget);
         camInitialized = true;
       } else {
-        const camLambda = 5.5;
+        // Snappy immediate response while dragging, silky ease after release.
+        const camLambda = isDragging ? 18 : 6.5;
         camera.position.x = THREE.MathUtils.damp(camera.position.x, _camPosTarget.x, camLambda, dt);
         camera.position.y = THREE.MathUtils.damp(camera.position.y, _camPosTarget.y, camLambda, dt);
         camera.position.z = THREE.MathUtils.damp(camera.position.z, _camPosTarget.z, camLambda, dt);
         camera.lookAt(_camLookTarget);
       }
 
-      // Update VRM avatar animation, expressions, blink, lip-sync, and organic spring body language.
-      if (currentVrm) {
+      // Update VRM avatar animation using cached bone nodes (zero per-frame string lookups).
+      if (currentVrm && cachedBones) {
         blinkState = stepBlinkState(blinkState, dt);
         exprWeights = stepExpressionWeights(
           exprWeights,
@@ -761,83 +754,54 @@ export function VrmStage({
           pointerY,
         });
 
-        // Natural eye gaze combining pointer + organic micro-saccades + thinking glance.
         lookAtTarget.position.x = THREE.MathUtils.damp(
           lookAtTarget.position.x,
-          pointerX * 0.55 + pose.eyeSaccadeX,
+          pointerX * 0.5 + pose.eyeSaccadeX,
           10,
           dt,
         );
         lookAtTarget.position.y = THREE.MathUtils.damp(
           lookAtTarget.position.y,
-          headRestY + pointerY * 0.3 + pose.eyeSaccadeY,
+          headRestY + pointerY * 0.28 + pose.eyeSaccadeY,
           10,
           dt,
         );
 
-        const humanoid = currentVrm.humanoid;
-        if (humanoid) {
-          const hips = humanoid.getNormalizedBoneNode("hips");
-          const spine = humanoid.getNormalizedBoneNode("spine");
-          const chest = humanoid.getNormalizedBoneNode("chest");
-          const neck = humanoid.getNormalizedBoneNode("neck");
-          const head = humanoid.getNormalizedBoneNode("head");
-          const leftShoulder = humanoid.getNormalizedBoneNode("leftShoulder");
-          const rightShoulder = humanoid.getNormalizedBoneNode("rightShoulder");
-          const leftUpperArm = humanoid.getNormalizedBoneNode("leftUpperArm");
-          const rightUpperArm = humanoid.getNormalizedBoneNode("rightUpperArm");
-          const leftLowerArm = humanoid.getNormalizedBoneNode("leftLowerArm");
-          const rightLowerArm = humanoid.getNormalizedBoneNode("rightLowerArm");
-          const leftHand = humanoid.getNormalizedBoneNode("leftHand");
-          const rightHand = humanoid.getNormalizedBoneNode("rightHand");
-
-          if (hips) {
-            hips.position.x = pose.hipsShiftX;
-            hips.position.y = hipsRestY + pose.hipsShiftY;
-            hips.rotation.set(0, pose.hipsRotY, pose.hipsRotZ);
-          }
-          if (spine) {
-            spine.rotation.set(pose.spine.x, pose.spine.y, pose.spine.z);
-          }
-          if (chest) {
-            chest.rotation.set(pose.chest.x, pose.chest.y, pose.chest.z);
-          }
-          if (neck) {
-            neck.rotation.set(pose.neck.x, pose.neck.y, pose.neck.z);
-          }
-          if (head) {
-            head.rotation.set(pose.head.x, pose.head.y, pose.head.z);
-          }
-          if (leftShoulder) {
-            leftShoulder.rotation.z = pose.leftShoulderZ;
-          }
-          if (rightShoulder) {
-            rightShoulder.rotation.z = pose.rightShoulderZ;
-          }
-          if (leftUpperArm) {
-            leftUpperArm.rotation.set(pose.leftUpperArm.x, pose.leftUpperArm.y, pose.leftUpperArm.z);
-          }
-          if (rightUpperArm) {
-            rightUpperArm.rotation.set(pose.rightUpperArm.x, pose.rightUpperArm.y, pose.rightUpperArm.z);
-          }
-          if (leftLowerArm) {
-            leftLowerArm.rotation.set(pose.leftLowerArm.x, pose.leftLowerArm.y, pose.leftLowerArm.z);
-          }
-          if (rightLowerArm) {
-            rightLowerArm.rotation.set(pose.rightLowerArm.x, pose.rightLowerArm.y, pose.rightLowerArm.z);
-          }
-          if (leftHand) {
-            leftHand.rotation.set(pose.leftHand.x, pose.leftHand.y, pose.leftHand.z);
-          }
-          if (rightHand) {
-            rightHand.rotation.set(pose.rightHand.x, pose.rightHand.y, pose.rightHand.z);
-          }
+        const b = cachedBones;
+        if (b.hips) {
+          b.hips.position.x = pose.hipsShiftX;
+          b.hips.position.y = hipsRestY + pose.hipsShiftY;
+          b.hips.rotation.set(0, pose.hipsRotY, pose.hipsRotZ);
         }
+        if (b.spine) b.spine.rotation.set(pose.spine.x, pose.spine.y, pose.spine.z);
+        if (b.chest) b.chest.rotation.set(pose.chest.x, pose.chest.y, pose.chest.z);
+        if (b.neck) b.neck.rotation.set(pose.neck.x, pose.neck.y, pose.neck.z);
+        if (b.head) b.head.rotation.set(pose.head.x, pose.head.y, pose.head.z);
+        if (b.leftShoulder) b.leftShoulder.rotation.z = pose.leftShoulderZ;
+        if (b.rightShoulder) b.rightShoulder.rotation.z = pose.rightShoulderZ;
+        if (b.leftUpperArm) b.leftUpperArm.rotation.set(pose.leftUpperArm.x, pose.leftUpperArm.y, pose.leftUpperArm.z);
+        if (b.rightUpperArm) b.rightUpperArm.rotation.set(pose.rightUpperArm.x, pose.rightUpperArm.y, pose.rightUpperArm.z);
+        if (b.leftLowerArm) b.leftLowerArm.rotation.set(pose.leftLowerArm.x, pose.leftLowerArm.y, pose.leftLowerArm.z);
+        if (b.rightLowerArm) b.rightLowerArm.rotation.set(pose.rightLowerArm.x, pose.rightLowerArm.y, pose.rightLowerArm.z);
+        if (b.leftHand) b.leftHand.rotation.set(pose.leftHand.x, pose.leftHand.y, pose.leftHand.z);
+        if (b.rightHand) b.rightHand.rotation.set(pose.rightHand.x, pose.rightHand.y, pose.rightHand.z);
 
         currentVrm.update(dt);
-        renderer.domElement.setAttribute("data-emotion", emotion);
-        renderer.domElement.setAttribute("data-motion-state", conversationalState);
-        renderer.domElement.setAttribute("data-speaking", speaking ? "true" : "false");
+
+        // Mutate DOM attributes strictly on value change (zero per-frame style thrashing).
+        if (emotion !== lastDomEmotion) {
+          lastDomEmotion = emotion;
+          renderer.domElement.setAttribute("data-emotion", emotion);
+        }
+        if (conversationalState !== lastDomMotion) {
+          lastDomMotion = conversationalState;
+          renderer.domElement.setAttribute("data-motion-state", conversationalState);
+        }
+        const speakingAttr = speaking ? "true" : "false";
+        if (speakingAttr !== lastDomSpeaking) {
+          lastDomSpeaking = speakingAttr;
+          renderer.domElement.setAttribute("data-speaking", speakingAttr);
+        }
       }
 
       renderer.render(scene, camera);
@@ -859,14 +823,12 @@ export function VrmStage({
       renderer.domElement.removeEventListener("webglcontextrestored", onContextRestored);
       renderer.domElement.removeEventListener("pointermove", onPointerMove);
       renderer.domElement.removeEventListener("pointerdown", onPointerDown);
-      window.removeEventListener("pointerup", onPointerUp);
+      renderer.domElement.removeEventListener("pointerup", onPointerUp);
+      renderer.domElement.removeEventListener("pointercancel", onPointerUp);
       window.removeEventListener("resize", onResize);
       disposeCurrentVrm();
       backdropGeo.dispose();
       backdropMat.dispose();
-      floorGeo.dispose();
-      floorMat.dispose();
-      floorTex.dispose();
       ringGeo.dispose();
       ringMat.dispose();
       outerRingGeo.dispose();
@@ -882,7 +844,6 @@ export function VrmStage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Swap model cleanly when user selects another GitHub VRM without tearing down WebGL.
   const prevUrlRef = useRef(modelUrl);
   useEffect(() => {
     if (prevUrlRef.current !== modelUrl) {
@@ -892,14 +853,14 @@ export function VrmStage({
   }, [modelUrl]);
 
   return (
-    <div className="relative h-full w-full overflow-hidden bg-[#0e070a]">
+    <div className="relative h-full w-full overflow-hidden bg-black">
       <div
         ref={mountRef}
         className="absolute inset-0 h-full w-full cursor-grab active:cursor-grabbing"
         aria-label={`Avatar 3D Red Queen menggunakan model ${modelName}`}
       />
       {contextLost && (
-        <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#0e070a]/95 p-6 text-center">
+        <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/95 p-6 text-center">
           <div className="max-w-sm">
             <h2 className="text-lg font-semibold text-white">Koneksi grafis 3D terputus</h2>
             <p className="mt-2 text-sm text-white/70">

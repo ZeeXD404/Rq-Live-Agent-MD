@@ -4,6 +4,7 @@ import { CallControls } from "./components/CallControls";
 import { SettingsDrawer } from "./components/SettingsDrawer";
 import { TranscriptDrawer } from "./components/TranscriptDrawer";
 import { VrmStage, type CameraPreset } from "./components/VrmStage";
+import { useMemoryStore } from "./hooks/useMemoryStore";
 import { useRedQueenLive } from "./hooks/useRedQueenLive";
 import { EMOTION_LABELS_ID } from "./lib/expressions";
 import { DEFAULT_VRM_MODEL } from "./lib/vrmCatalog";
@@ -15,13 +16,18 @@ function formatCallTimer(totalSec: number): string {
 }
 
 export default function App() {
-  const live = useRedQueenLive();
-
   const [selectedModelUrl, setSelectedModelUrl] = useState(DEFAULT_VRM_MODEL.url);
   const [selectedModelName, setSelectedModelName] = useState(DEFAULT_VRM_MODEL.name);
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>("portrait");
   const [activeDrawer, setActiveDrawer] = useState<"none" | "settings" | "transcript">("none");
   const [dockHidden, setDockHidden] = useState(false);
+
+  const memory = useMemoryStore("Kore", selectedModelUrl);
+
+  const live = useRedQueenLive({
+    getMemoryContextPrompt: memory.getMemoryContextPrompt,
+    onRecordTurn: memory.recordTurn,
+  });
 
   const [vrmLoad, setVrmLoad] = useState<{
     loading: boolean;
@@ -120,9 +126,10 @@ export default function App() {
 
   return (
     <main
-      className="relative h-full w-full overflow-hidden bg-[#0d080a] text-[#f5ecee]"
+      className="relative h-full w-full overflow-hidden bg-black text-[#f4f4f6]"
       data-call-status={live.status}
       data-emotion={live.emotion}
+      data-memory-count={memory.facts.length}
     >
       {/* Full-viewport 3D Anime VRM Video Call Stage */}
       <VrmStage
@@ -135,7 +142,7 @@ export default function App() {
       />
 
       {/* Top minimal scrim + single-row header */}
-      <header className="pointer-events-none fixed inset-x-0 top-0 z-30 flex items-center justify-between gap-4 bg-gradient-to-b from-[#0d080a]/90 via-[#0d080a]/45 to-transparent px-5 py-4">
+      <header className="pointer-events-none fixed inset-x-0 top-0 z-30 flex items-center justify-between gap-4 bg-gradient-to-b from-black/90 via-black/45 to-transparent px-5 py-4">
         <div className="pointer-events-auto flex min-w-0 items-baseline gap-2.5">
           <h1 className="text-lg font-semibold tracking-tight text-white whitespace-nowrap shrink-0">
             Red Queen
@@ -145,6 +152,12 @@ export default function App() {
             <span>{statusText}</span>
             <span aria-hidden="true">·</span>
             <span>Ekspresi: {EMOTION_LABELS_ID[live.emotion]}</span>
+            {memory.facts.length > 0 && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-white/55">{memory.facts.length} memori</span>
+              </>
+            )}
           </div>
         </div>
 
@@ -154,7 +167,7 @@ export default function App() {
               {formatCallTimer(live.callDurationSec)}
             </span>
           )}
-          <span className="hidden sm:inline text-white/50 whitespace-nowrap">
+          <span className="hidden sm:inline text-white/55 whitespace-nowrap">
             {selectedModelName}
           </span>
         </div>
@@ -162,21 +175,24 @@ export default function App() {
 
       {/* Self-camera Picture-in-Picture preview when user activates camera */}
       {live.camEnabled && live.localStream && (
-        <div className="fixed right-4 top-16 z-20 h-28 w-36 overflow-hidden rounded-xl border border-white/15 bg-[#140b0e] shadow-xl sm:h-32 sm:w-44">
+        <div className="fixed right-4 top-16 z-20 h-28 w-36 overflow-hidden rounded-xl border border-white/15 bg-[#0a0a0c] shadow-xl sm:h-32 sm:w-44">
           <video
             ref={pipVideoRef}
             autoPlay
             muted
             playsInline
             className="h-full w-full -scale-x-100 object-cover"
-            aria-label="Pratinjau kamera kamu"
+            aria-label="Pratinjau kamera The Creator"
           />
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-black/75 px-2 py-1 text-[10px] font-medium text-white/85">
+            Kamera aktif · Terlihat
+          </div>
         </div>
       )}
 
-      {/* Subtle VRM loading indicator (never blocks the room harshly) */}
+      {/* Subtle VRM loading indicator */}
       {vrmLoad.loading && (
-        <div className="pointer-events-none fixed left-1/2 top-1/2 z-20 flex -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-3 rounded-2xl border border-white/10 bg-[#140b0e]/92 px-6 py-4 text-center shadow-2xl">
+        <div className="pointer-events-none fixed left-1/2 top-1/2 z-20 flex -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-3 rounded-2xl border border-white/10 bg-[#0a0a0c]/92 px-6 py-4 text-center shadow-2xl">
           <p className="text-sm font-medium text-white">Memuat avatar 3D dari GitHub</p>
           <div className="h-1.5 w-48 overflow-hidden rounded-full bg-white/10">
             <div
@@ -192,7 +208,7 @@ export default function App() {
 
       {/* Honest VRM error state with retry button */}
       {!vrmLoad.loading && vrmLoad.error && (
-        <div className="fixed left-1/2 top-1/2 z-20 flex max-w-sm -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-3 rounded-2xl border border-[#c8233c]/40 bg-[#140b0e]/95 px-6 py-5 text-center shadow-2xl">
+        <div className="fixed left-1/2 top-1/2 z-20 flex max-w-sm -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-3 rounded-2xl border border-[#c8233c]/40 bg-[#0a0a0c]/95 px-6 py-5 text-center shadow-2xl">
           <p className="text-sm font-semibold text-white">Gagal memuat model 3D</p>
           <p className="text-xs leading-relaxed text-white/65">{vrmLoad.error}</p>
           <button
@@ -211,7 +227,7 @@ export default function App() {
         <button
           type="button"
           onClick={live.unlockAudio}
-          className="fixed left-1/2 top-16 z-30 flex -translate-x-1/2 items-center gap-2 rounded-xl border border-[#c8233c]/50 bg-[#1f0e14]/95 px-4 py-2 text-xs font-medium text-white shadow-lg transition-colors hover:bg-[#2f141e]"
+          className="fixed left-1/2 top-16 z-30 flex -translate-x-1/2 items-center gap-2 rounded-xl border border-[#c8233c]/50 bg-[#0d0d10]/95 px-4 py-2 text-xs font-medium text-white shadow-lg transition-colors hover:bg-[#19191f]"
         >
           <Volume2 className="h-4 w-4 text-[#ff8fa0]" aria-hidden="true" />
           <span>Ketuk untuk mengaktifkan suara Red Queen</span>
@@ -222,7 +238,7 @@ export default function App() {
       {live.errorMessage && (
         <div
           role="alert"
-          className="fixed left-1/2 top-16 z-30 flex max-w-[min(520px,calc(100vw-24px))] -translate-x-1/2 items-center justify-between gap-3 rounded-xl border border-[#c8233c]/40 bg-[#1b0c12]/95 px-4 py-2.5 text-xs text-white/90 shadow-lg"
+          className="fixed left-1/2 top-16 z-30 flex max-w-[min(520px,calc(100vw-24px))] -translate-x-1/2 items-center justify-between gap-3 rounded-xl border border-[#c8233c]/40 bg-[#0d0d10]/95 px-4 py-2.5 text-xs text-white/90 shadow-lg"
         >
           <span className="leading-snug">{live.errorMessage}</span>
           {live.status === "error" && (
@@ -237,10 +253,10 @@ export default function App() {
         </div>
       )}
 
-      {/* Live spoken caption bar over subtle scrim */}
+      {/* Live spoken caption bar over pure black scrim */}
       {live.liveCaption && activeDrawer === "none" && !dockHidden && (
         <div className="pointer-events-none fixed inset-x-0 bottom-[132px] z-20 flex justify-center px-4">
-          <div className="max-w-xl rounded-xl border border-white/8 bg-[#0d080a]/86 px-4 py-2.5 text-center text-sm leading-relaxed text-white/95 shadow-xl">
+          <div className="max-w-xl rounded-xl border border-white/10 bg-black/88 px-4 py-2.5 text-center text-sm leading-relaxed text-white/95 shadow-xl">
             {live.liveCaption}
           </div>
         </div>
@@ -255,6 +271,8 @@ export default function App() {
         reconnecting={live.reconnecting}
         isThinking={live.isThinking}
         transcript={live.transcript}
+        savedMessages={memory.savedMessages}
+        memoryCount={memory.facts.length}
         onSendText={live.sendText}
         onReconnect={live.reconnect}
       />
@@ -273,6 +291,16 @@ export default function App() {
         voices={live.voices}
         voicesLoading={live.voicesLoading}
         onSelectVoice={live.selectVoice}
+        memoryUser={memory.user}
+        memorySyncing={memory.syncing}
+        memoryFacts={memory.facts}
+        savedMessagesCount={memory.savedMessages.length}
+        memoryCloudError={memory.cloudError}
+        onSignInGoogle={memory.signInWithGoogle}
+        onSignOutCloud={memory.signOutCloud}
+        onAddMemoryFact={memory.addMemoryFact}
+        onDeleteMemoryFact={memory.deleteMemoryFact}
+        onClearAllMemory={memory.clearAllMemory}
       />
 
       {/* Sleek Collapsible Bottom Call Control Dock */}

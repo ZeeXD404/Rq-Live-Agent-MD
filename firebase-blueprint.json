@@ -1,0 +1,135 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user settings and compact long-term memory summary for Red Queen.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID owning this profile."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 100,
+          "description": "Optional preferred nickname told to Red Queen."
+        },
+        "memorySummary": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 4000,
+          "description": "Rolling summary of past conversations remembered by Red Queen."
+        },
+        "preferredVoice": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "description": "Selected Gemini Live female preset voice ID."
+        },
+        "preferredModelUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1024,
+          "description": "Selected VRM model URL."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was last updated."
+        }
+      },
+      "required": ["ownerId", "memorySummary", "preferredVoice", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Individual conversation turn persisted for Red Queen long-term recall.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID owning this message."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "red_queen"],
+          "description": "Speaker role."
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000,
+          "description": "Transcribed or typed message content."
+        },
+        "emotion": {
+          "type": "string",
+          "enum": ["neutral", "happy", "sad", "angry", "surprised", "relaxed"],
+          "description": "Emotion active when this message was spoken."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when message was recorded."
+        }
+      },
+      "required": ["ownerId", "role", "text", "emotion", "createdAt"]
+    },
+    "MemoryFact": {
+      "title": "MemoryFact",
+      "description": "Compact durable fact remembered by Red Queen across sessions.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID owning this fact."
+        },
+        "fact": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 300,
+          "description": "Short human-readable memory statement."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["preference", "personal", "topic", "promise", "other"],
+          "description": "Category of the remembered fact."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when fact was saved."
+        }
+      },
+      "required": ["ownerId", "fact", "category", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "UserProfile" },
+      "description": "Private user profile and rolling conversation memory summary."
+    },
+    "/users/{userId}/messages/{messageId}": {
+      "schema": { "$ref": "ChatMessage" },
+      "description": "Owner-scoped conversation transcript history."
+    },
+    "/users/{userId}/memories/{memoryId}": {
+      "schema": { "$ref": "MemoryFact" },
+      "description": "Owner-scoped durable long-term facts remembered by Red Queen."
+    }
+  }
+}
