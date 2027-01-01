@@ -1,0 +1,6 @@
+{
+  "name": "Red Queen",
+  "description": "Video call real-time bersama Red Queen, AI suara wanita berbasis Gemini Live dengan avatar anime 3D VRM dari GitHub, lip-sync audio akurat, dan ekspresi wajah dinamis.",
+  "requestFramePermissions": ["microphone", "camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
