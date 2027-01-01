@@ -13,24 +13,84 @@ export type GestureType =
   | "none"
   | "wave"
   | "nod"
+  | "shake_head"
   | "tilt"
   | "shrug"
   | "think"
   | "cheer"
   | "comfort"
-  | "lean_in";
+  | "lean_in"
+  | "bow"
+  | "stretch"
+  | "beckon"
+  | "cross_arms";
 
 export const VALID_GESTURES: readonly GestureType[] = [
   "none",
   "wave",
   "nod",
+  "shake_head",
   "tilt",
   "shrug",
   "think",
   "cheer",
   "comfort",
   "lean_in",
+  "bow",
+  "stretch",
+  "beckon",
+  "cross_arms",
 ] as const;
+
+export type BodyPosture =
+  | "neutral"
+  | "relaxed"
+  | "alert"
+  | "lean_forward"
+  | "lean_back"
+  | "dominant"
+  | "shy"
+  | "turn_left"
+  | "turn_right";
+
+export const VALID_POSTURES: readonly BodyPosture[] = [
+  "neutral",
+  "relaxed",
+  "alert",
+  "lean_forward",
+  "lean_back",
+  "dominant",
+  "shy",
+  "turn_left",
+  "turn_right",
+] as const;
+
+export type GazeDirection =
+  | "camera"
+  | "left"
+  | "right"
+  | "up"
+  | "down"
+  | "away";
+
+export const VALID_GAZE_DIRECTIONS: readonly GazeDirection[] = [
+  "camera",
+  "left",
+  "right",
+  "up",
+  "down",
+  "away",
+] as const;
+
+export interface BodyControlDirective {
+  posture?: BodyPosture;
+  gaze?: GazeDirection;
+  gesture?: GestureType;
+  bodyYawDeg?: number;
+  headPitchDeg?: number;
+  energy?: number;
+  durationSec?: number;
+}
 
 export function normalizeGesture(raw: unknown): GestureType {
   if (typeof raw !== "string") return "none";
@@ -39,6 +99,56 @@ export function normalizeGesture(raw: unknown): GestureType {
     return lower as GestureType;
   }
   return "none";
+}
+
+export function normalizePosture(raw: unknown): BodyPosture {
+  if (typeof raw !== "string") return "neutral";
+  const lower = raw.toLowerCase().trim();
+  if ((VALID_POSTURES as readonly string[]).includes(lower)) {
+    return lower as BodyPosture;
+  }
+  return "neutral";
+}
+
+export function normalizeGaze(raw: unknown): GazeDirection {
+  if (typeof raw !== "string") return "camera";
+  const lower = raw.toLowerCase().trim();
+  if ((VALID_GAZE_DIRECTIONS as readonly string[]).includes(lower)) {
+    return lower as GazeDirection;
+  }
+  return "camera";
+}
+
+export function normalizeBodyDirective(raw: unknown): BodyControlDirective {
+  if (!raw || typeof raw !== "object") return {};
+  const obj = raw as Record<string, unknown>;
+  const clampNum = (v: unknown, min: number, max: number, fallback: number) =>
+    typeof v === "number" && Number.isFinite(v) ? Math.max(min, Math.min(max, v)) : fallback;
+
+  return {
+    posture: obj.posture !== undefined ? normalizePosture(obj.posture) : undefined,
+    gaze: obj.gaze !== undefined ? normalizeGaze(obj.gaze) : undefined,
+    gesture: obj.gesture !== undefined ? normalizeGesture(obj.gesture) : undefined,
+    bodyYawDeg:
+      obj.bodyYawDeg !== undefined
+        ? clampNum(obj.bodyYawDeg, -35, 35, 0)
+        : obj.body_yaw_deg !== undefined
+          ? clampNum(obj.body_yaw_deg, -35, 35, 0)
+          : undefined,
+    headPitchDeg:
+      obj.headPitchDeg !== undefined
+        ? clampNum(obj.headPitchDeg, -18, 18, 0)
+        : obj.head_pitch_deg !== undefined
+          ? clampNum(obj.head_pitch_deg, -18, 18, 0)
+          : undefined,
+    energy: obj.energy !== undefined ? clampNum(obj.energy, 0.25, 1.0, 0.75) : undefined,
+    durationSec:
+      obj.durationSec !== undefined
+        ? clampNum(obj.durationSec, 2, 30, 8)
+        : obj.duration_sec !== undefined
+          ? clampNum(obj.duration_sec, 2, 30, 8)
+          : undefined,
+  };
 }
 
 /**
@@ -109,6 +219,16 @@ export interface Vec3Angles {
   z: number;
 }
 
+export interface BodyProportionProfile {
+  heightScale: number; // Relative to a 1.52m standard anime avatar (e.g. 0.4..1.35)
+  isChibi: boolean;
+}
+
+export const DEFAULT_BODY_PROFILE: BodyProportionProfile = {
+  heightScale: 1.0,
+  isChibi: false,
+};
+
 export interface BodyPose {
   hipsRotY: number;
   hipsRotZ: number;
@@ -126,8 +246,14 @@ export interface BodyPose {
   rightLowerArm: Vec3Angles;
   leftHand: Vec3Angles;
   rightHand: Vec3Angles;
+  leftUpperLeg: Vec3Angles;
+  rightUpperLeg: Vec3Angles;
+  leftLowerLeg: Vec3Angles;
+  rightLowerLeg: Vec3Angles;
   eyeSaccadeX: number;
   eyeSaccadeY: number;
+  activePosture: BodyPosture;
+  activeGaze: GazeDirection;
 }
 
 export interface MotionInput {
@@ -187,10 +313,72 @@ interface JointSprings {
   rHX: Spring1D;
   rHY: Spring1D;
   rHZ: Spring1D;
+  lULX: Spring1D;
+  lULY: Spring1D;
+  lULZ: Spring1D;
+  rULX: Spring1D;
+  rULY: Spring1D;
+  rULZ: Spring1D;
+  lLLX: Spring1D;
+  rLLX: Spring1D;
+}
+
+function createInitialJointSprings(isChibi: boolean): JointSprings {
+  const soft = (stiff: number, damp: number, init = 0) => createSpring(stiff, damp, init);
+  const armDownZ = isChibi ? 1.06 : 1.22;
+  const elbowInY = isChibi ? 0.2 : 0.16;
+  return {
+    hipsRotY: soft(22, 7.5),
+    hipsRotZ: soft(20, 7.2),
+    hipsShiftX: soft(18, 7),
+    hipsShiftY: soft(30, 8),
+    spineX: soft(30, 8.2),
+    spineY: soft(26, 7.6),
+    spineZ: soft(24, 7.4),
+    chestX: soft(36, 8.5),
+    chestY: soft(32, 8.0),
+    chestZ: soft(28, 7.6),
+    neckX: soft(45, 9.2),
+    neckY: soft(45, 9.2),
+    neckZ: soft(40, 8.8),
+    headX: soft(58, 10.2),
+    headY: soft(58, 10.2),
+    headZ: soft(48, 9.2),
+    lShZ: soft(42, 9),
+    rShZ: soft(42, 9),
+    // Normalized VRM 0.x convention resting arms down (inverted cleanly for VRM 1.0 in VrmStage).
+    lUAX: soft(36, 8.6, 0.06),
+    lUAY: soft(34, 8.2, 0.04),
+    lUAZ: soft(38, 8.6, armDownZ),
+    rUAX: soft(36, 8.6, 0.06),
+    rUAY: soft(34, 8.2, -0.04),
+    rUAZ: soft(38, 8.6, -armDownZ),
+    lLAX: soft(40, 8.8, 0.04),
+    lLAY: soft(38, 8.5, elbowInY),
+    lLAZ: soft(40, 8.8, 0.08),
+    rLAX: soft(40, 8.8, 0.04),
+    rLAY: soft(38, 8.5, -elbowInY),
+    rLAZ: soft(40, 8.8, -0.08),
+    lHX: soft(48, 9.6),
+    lHY: soft(48, 9.6),
+    lHZ: soft(48, 9.6),
+    rHX: soft(48, 9.6),
+    rHY: soft(48, 9.6),
+    rHZ: soft(48, 9.6),
+    lULX: soft(26, 7.8, -0.02),
+    lULY: soft(24, 7.4, 0.02),
+    lULZ: soft(24, 7.4, 0.02),
+    rULX: soft(26, 7.8, -0.02),
+    rULY: soft(24, 7.4, -0.02),
+    rULZ: soft(24, 7.4, -0.02),
+    lLLX: soft(28, 8.0, 0.04),
+    rLLX: soft(28, 8.0, 0.04),
+  };
 }
 
 export class BodyMotionEngine {
   private s: JointSprings;
+  private profile: BodyProportionProfile = { ...DEFAULT_BODY_PROFILE };
   private activeGesture: ActiveGesture = { type: "none", startedAt: 0, duration: 0 };
   private saccadeTimer = 0.8;
   private saccadeX = 0;
@@ -202,59 +390,109 @@ export class BodyMotionEngine {
   private prevEmotion: Emotion = "neutral";
   private handSideBias = 1; // smoothly swaps which hand leads speaking gestures
   private handSwapTimer = 3.5;
+  private activeDirective: {
+    posture: BodyPosture;
+    gaze: GazeDirection;
+    bodyYawRad: number;
+    headPitchRad: number;
+    energy: number;
+    startedAt: number;
+    duration: number;
+  } | null = null;
+  private autoIdleTimer = 6.5;
+  private autoIdlePosture: BodyPosture = "neutral";
+  private autoIdleGaze: GazeDirection = "camera";
+  private autoIdleStep = 0;
 
-  constructor() {
-    const soft = (stiff: number, damp: number, init = 0) => createSpring(stiff, damp, init);
-    this.s = {
-      hipsRotY: soft(22, 7.5),
-      hipsRotZ: soft(20, 7.2),
-      hipsShiftX: soft(18, 7),
-      hipsShiftY: soft(30, 8),
-      spineX: soft(30, 8.2),
-      spineY: soft(26, 7.6),
-      spineZ: soft(24, 7.4),
-      chestX: soft(36, 8.5),
-      chestY: soft(32, 8.0),
-      chestZ: soft(28, 7.6),
-      neckX: soft(45, 9.2),
-      neckY: soft(45, 9.2),
-      neckZ: soft(40, 8.8),
-      headX: soft(58, 10.2),
-      headY: soft(58, 10.2),
-      headZ: soft(48, 9.2),
-      lShZ: soft(42, 9),
-      rShZ: soft(42, 9),
-      // Normalized VRM resting arms down: leftUpperArm.z = +1.22, rightUpperArm.z = -1.22
-      lUAX: soft(36, 8.6, 0.06),
-      lUAY: soft(34, 8.2, 0.04),
-      lUAZ: soft(38, 8.6, 1.22),
-      rUAX: soft(36, 8.6, 0.06),
-      rUAY: soft(34, 8.2, -0.04),
-      rUAZ: soft(38, 8.6, -1.22),
-      lLAX: soft(40, 8.8, 0.04),
-      lLAY: soft(38, 8.5, 0.16),
-      lLAZ: soft(40, 8.8, 0.08),
-      rLAX: soft(40, 8.8, 0.04),
-      rLAY: soft(38, 8.5, -0.16),
-      rLAZ: soft(40, 8.8, -0.08),
-      lHX: soft(48, 9.6),
-      lHY: soft(48, 9.6),
-      lHZ: soft(48, 9.6),
-      rHX: soft(48, 9.6),
-      rHY: soft(48, 9.6),
-      rHZ: soft(48, 9.6),
+  constructor(profile?: Partial<BodyProportionProfile>) {
+    if (profile) {
+      this.profile = {
+        heightScale: Math.max(0.35, Math.min(1.5, profile.heightScale ?? 1.0)),
+        isChibi: Boolean(profile.isChibi),
+      };
+    }
+    this.s = createInitialJointSprings(this.profile.isChibi);
+  }
+
+  setProfile(profile: Partial<BodyProportionProfile>): void {
+    this.profile = {
+      heightScale: Math.max(0.35, Math.min(1.5, profile.heightScale ?? this.profile.heightScale)),
+      isChibi: profile.isChibi ?? this.profile.isChibi,
     };
+  }
+
+  resetPose(profile?: Partial<BodyProportionProfile>): void {
+    if (profile) {
+      this.setProfile(profile);
+    }
+    this.s = createInitialJointSprings(this.profile.isChibi);
+    this.activeGesture = { type: "none", startedAt: 0, duration: 0 };
+    this.activeDirective = null;
+    this.autoIdlePosture = "neutral";
+    this.autoIdleGaze = "camera";
+    this.autoIdleTimer = 6.5;
+    this.listenNodActive = false;
+    this.listenNodPhase = 0;
+    this.gestureEnergy = 0;
+    this.prevEmotion = "neutral";
+  }
+
+  setBodyDirective(directive: BodyControlDirective, elapsed: number): void {
+    const clean = normalizeBodyDirective(directive);
+    const posture = clean.posture ?? this.activeDirective?.posture ?? "neutral";
+    const gaze = clean.gaze ?? this.activeDirective?.gaze ?? "camera";
+    const bodyYawRad = ((clean.bodyYawDeg ?? 0) * Math.PI) / 180;
+    const headPitchRad = ((clean.headPitchDeg ?? 0) * Math.PI) / 180;
+    const energy = clean.energy ?? 0.8;
+    const duration = clean.durationSec ?? 8;
+
+    this.activeDirective = {
+      posture,
+      gaze,
+      bodyYawRad,
+      headPitchRad,
+      energy,
+      startedAt: elapsed,
+      duration,
+    };
+
+    if (clean.gesture && clean.gesture !== "none") {
+      const gestureDur =
+        clean.gesture === "wave" || clean.gesture === "stretch"
+          ? 2.8
+          : clean.gesture === "cross_arms"
+            ? Math.min(duration, 6.0)
+            : clean.gesture === "bow"
+              ? 2.4
+              : 2.2;
+      this.triggerGesture(clean.gesture, elapsed, gestureDur);
+    }
+  }
+
+  clearBodyDirective(): void {
+    this.activeDirective = null;
   }
 
   triggerGesture(type: GestureType, elapsed: number, duration = 2.4): void {
     if (type === "none") return;
     this.activeGesture = { type, startedAt: elapsed, duration: Math.max(0.8, duration) };
     if (type === "nod") {
-      impulseSpring(this.s.headX, 1.35);
+      impulseSpring(this.s.headX, this.profile.isChibi ? 1.15 : 1.35);
+    }
+    if (type === "shake_head") {
+      impulseSpring(this.s.headY, this.profile.isChibi ? 1.1 : 1.4);
+    }
+    if (type === "bow") {
+      impulseSpring(this.s.spineX, 0.55);
+      impulseSpring(this.s.headX, 0.45);
     }
     if (type === "cheer") {
-      impulseSpring(this.s.hipsShiftY, 0.14);
-      impulseSpring(this.s.chestX, -0.5);
+      impulseSpring(this.s.hipsShiftY, 0.14 * this.profile.heightScale);
+      impulseSpring(this.s.chestX, -0.45);
+      impulseSpring(this.s.lULX, -0.25);
+      impulseSpring(this.s.rULX, -0.25);
+      impulseSpring(this.s.lLLX, 0.45);
+      impulseSpring(this.s.rLLX, 0.45);
     }
   }
 
@@ -357,17 +595,24 @@ export class BodyMotionEngine {
       pointerY,
     } = input;
 
+    const hScale = this.profile.heightScale;
+    const isChibi = this.profile.isChibi;
+    const torsoDamp = isChibi ? 0.88 : 1.0;
+    const headDamp = isChibi ? 0.84 : 1.0;
+    const armDownZ = isChibi ? 1.06 : 1.22;
+    const chibiElbowOut = isChibi ? 0.14 : 0;
+
     // Trigger natural physical impulse when emotion shifts sharply.
     if (emotion !== this.prevEmotion) {
       if (emotion === "surprised") {
-        impulseSpring(this.s.chestX, -0.75);
+        impulseSpring(this.s.chestX, -0.75 * torsoDamp);
         impulseSpring(this.s.lShZ, -0.5);
         impulseSpring(this.s.rShZ, 0.5);
       } else if (emotion === "happy") {
-        impulseSpring(this.s.hipsShiftY, 0.08);
-        impulseSpring(this.s.headZ, 0.45);
+        impulseSpring(this.s.hipsShiftY, 0.08 * hScale);
+        impulseSpring(this.s.headZ, 0.45 * headDamp);
       } else if (emotion === "sad") {
-        impulseSpring(this.s.headX, 0.4);
+        impulseSpring(this.s.headX, 0.4 * headDamp);
       }
       this.prevEmotion = emotion;
     }
@@ -417,7 +662,7 @@ export class BodyMotionEngine {
         this.listenNodActive = false;
         this.listenNodPhase = 0;
       } else {
-        listenNodX = Math.sin(this.listenNodPhase) * 0.085;
+        listenNodX = Math.sin(this.listenNodPhase) * 0.085 * headDamp;
       }
     }
 
@@ -440,6 +685,151 @@ export class BodyMotionEngine {
       }
     }
 
+    // Autonomous subtle posture & gaze agency while idle so Red Queen feels self-directed even in silence.
+    let directiveEnv = 0;
+    let effectivePosture: BodyPosture = "neutral";
+    let effectiveGaze: GazeDirection = "camera";
+    let dirYawRad = 0;
+    let dirHeadPitchRad = 0;
+    let dirEnergy = 0.75;
+
+    if (this.activeDirective) {
+      const elapsedDir = t - this.activeDirective.startedAt;
+      if (elapsedDir >= this.activeDirective.duration) {
+        this.activeDirective = null;
+      } else {
+        const remaining = this.activeDirective.duration - elapsedDir;
+        const fadeIn = Math.min(1, elapsedDir / 0.55);
+        const fadeOut = remaining < 1.2 ? Math.max(0, remaining / 1.2) : 1;
+        directiveEnv = Math.sin(fadeIn * (Math.PI / 2)) * fadeOut;
+        effectivePosture = this.activeDirective.posture;
+        effectiveGaze = this.activeDirective.gaze;
+        dirYawRad = this.activeDirective.bodyYawRad * directiveEnv;
+        dirHeadPitchRad = this.activeDirective.headPitchRad * directiveEnv;
+        dirEnergy = this.activeDirective.energy;
+      }
+    } else if (conversationalState === "idle") {
+      this.autoIdleTimer -= dt;
+      if (this.autoIdleTimer <= 0) {
+        const idlePool: Array<{ p: BodyPosture; g: GazeDirection; dur: number }> = [
+          { p: "relaxed", g: "camera", dur: 7.5 },
+          { p: "neutral", g: "camera", dur: 6.2 },
+          { p: "turn_left", g: "camera", dur: 6.8 },
+          { p: "lean_forward", g: "camera", dur: 5.5 },
+          { p: "turn_right", g: "left", dur: 4.5 },
+          { p: "dominant", g: "camera", dur: 6.4 },
+        ];
+        const pick = idlePool[this.autoIdleStep % idlePool.length];
+        this.autoIdleStep++;
+        this.autoIdlePosture = pick.p;
+        this.autoIdleGaze = pick.g;
+        this.autoIdleTimer = pick.dur;
+      }
+      effectivePosture = this.autoIdlePosture;
+      effectiveGaze = this.autoIdleGaze;
+      directiveEnv = 0.55;
+    }
+
+    let pSpineX = 0;
+    let pSpineY = 0;
+    let pChestX = 0;
+    let pHipsY = 0;
+    let pHipsX = 0;
+    let pHeadX = 0;
+    let pHeadY = 0;
+    let pHeadZ = 0;
+    let pShLift = 0;
+    let pArmOpen = 0;
+    let pArmFwd = 0;
+    let pElbow = 0;
+
+    switch (effectivePosture) {
+      case "relaxed":
+        pSpineX = -0.02;
+        pHipsX = 0.015;
+        pHipsY = 0.06;
+        pHeadZ = 0.04;
+        pShLift = -0.03;
+        pArmOpen = 0.04;
+        break;
+      case "alert":
+        pSpineX = -0.04;
+        pChestX = -0.05;
+        pHeadX = -0.04;
+        pShLift = 0.025;
+        break;
+      case "lean_forward":
+        pSpineX = 0.11;
+        pChestX = 0.07;
+        pHeadX = -0.09;
+        pArmFwd = -0.1;
+        break;
+      case "lean_back":
+        pSpineX = -0.09;
+        pChestX = -0.06;
+        pHeadX = 0.05;
+        pShLift = -0.02;
+        break;
+      case "dominant":
+        pSpineX = -0.05;
+        pChestX = -0.07;
+        pHeadX = -0.08;
+        pHipsY = -0.08;
+        pArmOpen = 0.11;
+        pElbow = 0.22;
+        break;
+      case "shy":
+        pSpineX = 0.05;
+        pHipsY = 0.12;
+        pHeadX = 0.1;
+        pHeadZ = -0.07;
+        pShLift = 0.045;
+        pArmOpen = -0.06;
+        pElbow = 0.2;
+        break;
+      case "turn_left":
+        pHipsY = 0.16;
+        pSpineY = 0.14;
+        pHeadY = -0.18; // keeps eye contact cleanly with The Creator
+        break;
+      case "turn_right":
+        pHipsY = -0.16;
+        pSpineY = -0.14;
+        pHeadY = 0.18;
+        break;
+      default:
+        break;
+    }
+
+    let gazeTargetX = this.saccadeX;
+    let gazeTargetY = this.saccadeY;
+    switch (effectiveGaze) {
+      case "left":
+        gazeTargetX = -0.58;
+        pHeadY -= 0.18;
+        break;
+      case "right":
+        gazeTargetX = 0.58;
+        pHeadY += 0.18;
+        break;
+      case "up":
+        gazeTargetY = 0.42;
+        pHeadX -= 0.12;
+        break;
+      case "down":
+        gazeTargetY = -0.38;
+        pHeadX += 0.14;
+        break;
+      case "away":
+        gazeTargetX = 0.65;
+        gazeTargetY = 0.12;
+        pHeadY += 0.26;
+        pHeadZ -= 0.04;
+        break;
+      default:
+        break;
+    }
+
     // Conversational state posture offsets.
     const isListening = conversationalState === "listening";
     const isThinking = conversationalState === "thinking";
@@ -448,64 +838,72 @@ export class BodyMotionEngine {
     const stateYawY = isThinking ? 0.12 : 0;
 
     // Head prosody accent driven by REAL voice syllable emphasis!
-    const speakNod = this.gestureEnergy * (Math.sin(t * 4.4) * 0.028 + syllableAccent * 0.065);
-    const speakTilt = this.gestureEnergy * (fbm1D(t * 1.35, 19) * 0.07 + (voiceCentroid - 0.45) * 0.05);
+    const speakNod = this.gestureEnergy * (Math.sin(t * 4.4) * 0.028 + syllableAccent * 0.065) * headDamp;
+    const speakTilt = this.gestureEnergy * (fbm1D(t * 1.35, 19) * 0.07 + (voiceCentroid - 0.45) * 0.05) * headDamp;
 
-    // Subtle organic hips/torso weight shift.
-    const hipsRotYT = driftY * 0.045 + this.gestureEnergy * fbm1D(t * 0.85, 22) * 0.035;
-    const hipsRotZT = driftZ * 0.026;
-    const hipsShiftXT = driftZ * 0.018;
-    const hipsShiftYT = breath * 0.004 + (emotion === "happy" ? Math.abs(Math.sin(t * 2.8)) * 0.006 * this.gestureEnergy : 0);
+    // Subtle organic hips/torso weight shift scaled strictly by character height + body directive.
+    const hipsRotYT = (driftY * 0.045 + this.gestureEnergy * fbm1D(t * 0.85, 22) * 0.035 + pHipsY * directiveEnv + dirYawRad * 0.4) * torsoDamp;
+    const hipsRotZT = driftZ * 0.026 * torsoDamp;
+    const hipsShiftXT = (driftZ * 0.018 + pHipsX * directiveEnv) * hScale;
+    const hipsShiftYT =
+      (breath * 0.004 + (emotion === "happy" ? Math.abs(Math.sin(t * 2.8)) * 0.006 * this.gestureEnergy : 0)) * hScale;
 
-    const spineXT = base.spineX + stateLeanX * 0.55 + breath * 0.016 + driftX * 0.02;
-    const spineYT = driftY * 0.055 + stateYawY * 0.35;
-    const spineZT = driftZ * 0.028 + stateTiltZ * 0.25;
+    const spineXT = (base.spineX + stateLeanX * 0.55 + breath * 0.016 + driftX * 0.02 + pSpineX * directiveEnv) * torsoDamp;
+    const spineYT = (driftY * 0.055 + stateYawY * 0.35 + pSpineY * directiveEnv + dirYawRad * 0.35) * torsoDamp;
+    const spineZT = (driftZ * 0.028 + stateTiltZ * 0.25) * torsoDamp;
 
-    const chestXT = base.chestX + stateLeanX * 0.45 + breath * 0.022 - syllableAccent * 0.025;
-    const chestYT = driftY * 0.045 + stateYawY * 0.3 + this.gestureEnergy * fbm1D(t * 0.9, 25) * 0.038;
-    const chestZT = driftZ * 0.022 + stateTiltZ * 0.3;
+    const chestXT = (base.chestX + stateLeanX * 0.45 + breath * 0.022 - syllableAccent * 0.025 + pChestX * directiveEnv) * torsoDamp;
+    const chestYT = (driftY * 0.045 + stateYawY * 0.3 + this.gestureEnergy * fbm1D(t * 0.9, 25) * 0.038 + dirYawRad * 0.25) * torsoDamp;
+    const chestZT = (driftZ * 0.022 + stateTiltZ * 0.3) * torsoDamp;
 
-    // Head & neck blend emotion + pointer gaze + organic micro-motion + live voice prosody.
+    // Head & neck blend emotion + pointer gaze + organic micro-motion + live voice prosody + autonomous body directive.
     const headPitchT =
-      base.headX -
-      pointerY * 0.06 +
-      microHeadX * 0.032 +
+      (base.headX -
+        pointerY * 0.06 +
+        microHeadX * 0.032 +
+        (isThinking ? -0.06 : 0) +
+        pHeadX * directiveEnv +
+        dirHeadPitchRad) *
+        headDamp +
       speakNod +
-      listenNodX +
-      (isThinking ? -0.06 : 0);
+      listenNodX;
     const headYawT =
-      pointerX * 0.14 +
-      microHeadY * 0.045 +
-      stateYawY * 0.7 +
-      this.gestureEnergy * fbm1D(t * 0.8, 31) * 0.055;
+      (pointerX * 0.14 +
+        microHeadY * 0.045 +
+        stateYawY * 0.7 +
+        pHeadY * directiveEnv +
+        this.gestureEnergy * fbm1D(t * 0.8, 31) * 0.055) *
+      headDamp;
     const headRollT =
-      base.headZ +
-      microHeadZ * 0.038 +
-      stateTiltZ * 0.6 +
-      speakTilt +
-      (isListening ? 0.03 * driftZ : 0);
+      (base.headZ +
+        microHeadZ * 0.038 +
+        stateTiltZ * 0.6 +
+        pHeadZ * directiveEnv +
+        (isListening ? 0.03 * driftZ : 0)) *
+        headDamp +
+      speakTilt;
 
     // Shoulders rise subtly on inhale and speaking accent pulses.
-    const shBreathLift = Math.max(0, breathDelta) * 0.015 + syllableAccent * 0.028;
+    const shBreathLift = Math.max(0, breathDelta) * 0.015 + syllableAccent * 0.028 + pShLift * directiveEnv;
     let lShZT = -(base.shoulderLift + shBreathLift + Math.max(0, fbm1D(t * 0.35, 13)) * 0.012);
     let rShZT = base.shoulderLift + shBreathLift + Math.max(0, fbm1D(t * 0.35, 14)) * 0.012;
 
-    // Base relaxed hanging arms (leftUpperArm.z = +1.22, rightUpperArm.z = -1.22).
-    let lUAXT = 0.05 + base.armForward + driftX * 0.04;
+    // Base relaxed hanging arms (leftUpperArm.z = +armDownZ, rightUpperArm.z = -armDownZ in VRM 0.x convention).
+    let lUAXT = 0.05 + base.armForward + pArmFwd * directiveEnv + driftX * 0.04;
     let lUAYT = 0.05 + driftY * 0.03;
-    let lUAZT = 1.22 - base.armOpen - breath * 0.024 - fbm1D(t * 0.42, 41) * 0.02;
+    let lUAZT = armDownZ - base.armOpen - pArmOpen * directiveEnv - breath * 0.024 - fbm1D(t * 0.42, 41) * 0.02;
 
-    let rUAXT = 0.05 + base.armForward - driftX * 0.035;
+    let rUAXT = 0.05 + base.armForward + pArmFwd * directiveEnv - driftX * 0.035;
     let rUAYT = -0.05 + driftY * 0.03;
-    let rUAZT = -1.22 + base.armOpen + breath * 0.024 + fbm1D(t * 0.45, 42) * 0.02;
+    let rUAZT = -armDownZ + base.armOpen + pArmOpen * directiveEnv + breath * 0.024 + fbm1D(t * 0.45, 42) * 0.02;
 
-    let lLAXT = 0.05 - base.elbowBend * 0.3;
-    let lLAYT = 0.16 + base.elbowBend * 0.45;
-    let lLAZT = 0.09 + base.elbowBend * 0.12;
+    let lLAXT = 0.05 - (base.elbowBend + pElbow * directiveEnv) * 0.3;
+    let lLAYT = 0.16 + chibiElbowOut * 0.4 + (base.elbowBend + pElbow * directiveEnv) * 0.45;
+    let lLAZT = 0.09 + (base.elbowBend + pElbow * directiveEnv) * 0.12;
 
-    let rLAXT = 0.05 - base.elbowBend * 0.3;
-    let rLAYT = -0.16 - base.elbowBend * 0.45;
-    let rLAZT = -0.09 - base.elbowBend * 0.12;
+    let rLAXT = 0.05 - (base.elbowBend + pElbow * directiveEnv) * 0.3;
+    let rLAYT = -0.16 - chibiElbowOut * 0.4 - (base.elbowBend + pElbow * directiveEnv) * 0.45;
+    let rLAZT = -0.09 - (base.elbowBend + pElbow * directiveEnv) * 0.12;
 
     let lHXT = driftX * 0.05;
     let lHYT = 0;
@@ -514,27 +912,44 @@ export class BodyMotionEngine {
     let rHYT = 0;
     let rHZT = -0.06 - breath * 0.02;
 
+    // Subtle natural lower-body weight-shift & soft knee ease so full-body stances never look rigid.
+    const weightShift = driftZ * 0.022 * torsoDamp + pHipsX * directiveEnv * 0.45;
+    const softKneeFlex =
+      0.035 +
+      Math.max(0, breath) * 0.008 +
+      (isListening ? 0.022 : 0) +
+      this.gestureEnergy * 0.015;
+    let lULXT = -softKneeFlex * 0.55 - weightShift * 0.35;
+    let lULYT = 0.025 + driftY * 0.018;
+    let lULZT = 0.025 + chibiElbowOut * 0.15 - hipsRotZT * 0.72;
+    let rULXT = -softKneeFlex * 0.55 + weightShift * 0.35;
+    let rULYT = -0.025 + driftY * 0.018;
+    let rULZT = -0.025 - chibiElbowOut * 0.15 - hipsRotZT * 0.72;
+    let lLLXT = softKneeFlex + Math.max(0, weightShift * 0.6);
+    let rLLXT = softKneeFlex + Math.max(0, -weightShift * 0.6);
+
     // Organic co-speech conversational gestures driven directly by Red Queen's real voice loudness!
     if (this.gestureEnergy > 0.06) {
-      const g = this.gestureEnergy;
+      const g = this.gestureEnergy * dirEnergy;
       const pulseL = 0.5 + 0.5 * fbm1D(t * 1.45, 51, 3);
       const pulseR = 0.5 + 0.5 * fbm1D(t * 1.38, 61, 3);
       const accent = syllableAccent * 0.16;
 
       const rightWeight = this.handSideBias > 0 ? 1.0 : 0.42;
       const leftWeight = this.handSideBias < 0 ? 1.0 : 0.42;
+      const chibiSweep = isChibi ? 0.85 : 1.0;
 
-      // Clearer shoulder-to-elbow arc so puffy sleeves & hands read gracefully without foreshortening into the ribs.
-      rUAXT -= g * (0.34 + pulseR * 0.22 + accent) * rightWeight;
-      rUAZT += g * (0.24 + pulseR * 0.14) * rightWeight;
-      rLAYT -= g * (0.36 + pulseR * 0.28 + accent * 0.8) * rightWeight;
+      // Clearer shoulder-to-elbow arc so puffy sleeves, Genshin long cuffs, & chibi hands read gracefully without clipping.
+      rUAXT -= g * (0.34 + pulseR * 0.22 + accent) * rightWeight * chibiSweep;
+      rUAZT += g * (0.24 + pulseR * 0.14 + chibiElbowOut * 0.35) * rightWeight;
+      rLAYT -= g * (0.36 + pulseR * 0.28 + accent * 0.8) * rightWeight * chibiSweep;
       rLAXT -= g * (0.14 + pulseR * 0.16) * rightWeight;
       rHXT += g * fbm1D(t * 2.4, 71) * 0.16 * rightWeight;
       rHZT -= g * (0.08 + pulseR * 0.12) * rightWeight;
 
-      lUAXT -= g * (0.3 + pulseL * 0.2 + accent) * leftWeight;
-      lUAZT -= g * (0.22 + pulseL * 0.12) * leftWeight;
-      lLAYT += g * (0.34 + pulseL * 0.26 + accent * 0.8) * leftWeight;
+      lUAXT -= g * (0.3 + pulseL * 0.2 + accent) * leftWeight * chibiSweep;
+      lUAZT -= g * (0.22 + pulseL * 0.12 + chibiElbowOut * 0.35) * leftWeight;
+      lLAYT += g * (0.34 + pulseL * 0.26 + accent * 0.8) * leftWeight * chibiSweep;
       lLAXT -= g * (0.14 + pulseL * 0.16) * leftWeight;
       lHXT += g * fbm1D(t * 2.3, 72) * 0.16 * leftWeight;
       lHZT += g * (0.08 + pulseL * 0.12) * leftWeight;
@@ -542,10 +957,10 @@ export class BodyMotionEngine {
 
     // Subtle thoughtful pose while thinking (one hand gracefully lifted out & angled up near chest/chin).
     if (isThinking) {
-      rUAXT -= 0.52;
-      rUAZT += 0.28;
-      rLAYT -= 0.72;
-      rLAXT -= 0.34;
+      rUAXT -= isChibi ? 0.46 : 0.52;
+      rUAZT += isChibi ? 0.34 : 0.28;
+      rLAYT -= isChibi ? 0.58 : 0.72;
+      rLAXT -= isChibi ? 0.28 : 0.34;
       rHZT -= 0.14;
     }
 
@@ -568,24 +983,22 @@ export class BodyMotionEngine {
           case "wave": {
             const wag = Math.sin(elapsedG * 9.0) * 0.24;
             rUAXT = -0.14 * env + rUAXT * (1 - env);
-            rUAYT = 0.42 * env + rUAYT * (1 - env);
-            rUAZT = (-0.28 + wag * 0.16) * env + rUAZT * (1 - env);
-            rLAYT = 0.92 * env + rLAYT * (1 - env);
+            rUAYT = (0.42 + chibiElbowOut * 0.4) * env + rUAYT * (1 - env);
+            rUAZT = (-0.28 + wag * 0.16 + chibiElbowOut * 0.5) * env + rUAZT * (1 - env);
+            rLAYT = (isChibi ? 0.76 : 0.92) * env + rLAYT * (1 - env);
             rLAZT = (0.58 + wag * 0.42) * env + rLAZT * (1 - env);
             rHZT = wag * 0.45 * env;
             break;
           }
           case "nod": {
-            // Double warm nod
-            const nodWave = Math.sin(elapsedG * 6.5) * env * 0.16;
+            const nodWave = Math.sin(elapsedG * 6.5) * env * 0.16 * headDamp;
             const headMod = Math.max(-0.08, nodWave);
             rUAXT -= 0.08 * env;
             this.s.headX.vel += headMod * 0.45 * dt * 20;
             break;
           }
           case "tilt": {
-            // Curious expressive side tilt
-            this.s.headZ.vel += 0.2 * env * dt * 10;
+            this.s.headZ.vel += 0.2 * headDamp * env * dt * 10;
             lShZT -= 0.04 * env;
             break;
           }
@@ -599,20 +1012,24 @@ export class BodyMotionEngine {
             break;
           }
           case "think": {
-            rUAXT -= 0.56 * env;
-            rUAZT += 0.3 * env;
-            rLAYT -= 0.78 * env;
-            rLAXT -= 0.36 * env;
+            rUAXT -= (isChibi ? 0.46 : 0.56) * env;
+            rUAZT += (isChibi ? 0.36 : 0.3) * env;
+            rLAYT -= (isChibi ? 0.62 : 0.78) * env;
+            rLAXT -= (isChibi ? 0.28 : 0.36) * env;
             break;
           }
           case "cheer": {
             const bounce = Math.sin(elapsedG * 7.5) * 0.1 * env;
-            lUAZT -= 0.52 * env;
-            rUAZT += 0.52 * env;
+            lUAZT -= (isChibi ? 0.46 : 0.52) * env;
+            rUAZT += (isChibi ? 0.46 : 0.52) * env;
             lUAXT -= (0.42 + bounce) * env;
             rUAXT -= (0.42 - bounce) * env;
             lLAYT += 0.65 * env;
             rLAYT -= 0.65 * env;
+            lULXT -= 0.04 * env;
+            rULXT -= 0.04 * env;
+            lLLXT += 0.08 * env;
+            rLLXT += 0.08 * env;
             break;
           }
           case "comfort": {
@@ -627,7 +1044,51 @@ export class BodyMotionEngine {
           case "lean_in": {
             lUAXT -= 0.22 * env;
             rUAXT -= 0.22 * env;
-            this.s.spineX.vel += 0.25 * env * dt * 8;
+            this.s.spineX.vel += 0.25 * torsoDamp * env * dt * 8;
+            break;
+          }
+          case "shake_head": {
+            const shake = Math.sin(elapsedG * 10.5) * 0.22 * headDamp * env;
+            this.s.headY.vel += shake * dt * 28;
+            break;
+          }
+          case "bow": {
+            lUAXT -= 0.18 * env;
+            rUAXT -= 0.18 * env;
+            lLAYT += 0.28 * env;
+            rLAYT -= 0.28 * env;
+            this.s.spineX.vel += 0.42 * torsoDamp * env * dt * 10;
+            this.s.headX.vel += 0.36 * headDamp * env * dt * 10;
+            break;
+          }
+          case "stretch": {
+            lUAZT -= (isChibi ? 0.55 : 0.72) * env;
+            rUAZT += (isChibi ? 0.55 : 0.72) * env;
+            lUAXT -= 0.46 * env;
+            rUAXT -= 0.46 * env;
+            lLAYT += 0.3 * env;
+            rLAYT -= 0.3 * env;
+            this.s.chestX.vel -= 0.28 * torsoDamp * env * dt * 8;
+            break;
+          }
+          case "beckon": {
+            const curl = Math.sin(elapsedG * 7.2) * 0.18;
+            rUAXT = -0.38 * env + rUAXT * (1 - env);
+            rUAZT = (-0.52 + chibiElbowOut * 0.35) * env + rUAZT * (1 - env);
+            rLAYT = (isChibi ? 0.58 : 0.72) * env + rLAYT * (1 - env);
+            rLAXT = (-0.34 + curl) * env + rLAXT * (1 - env);
+            rHXT = curl * 0.55 * env;
+            break;
+          }
+          case "cross_arms": {
+            lUAXT -= 0.36 * env;
+            rUAXT -= 0.38 * env;
+            lUAZT -= (0.28 + chibiElbowOut * 0.25) * env;
+            rUAZT += (0.28 + chibiElbowOut * 0.25) * env;
+            lLAYT += (isChibi ? 0.72 : 0.92) * env;
+            rLAYT -= (isChibi ? 0.72 : 0.92) * env;
+            lLAXT -= 0.14 * env;
+            rLAXT -= 0.18 * env;
             break;
           }
           default:
@@ -694,8 +1155,30 @@ export class BodyMotionEngine {
         y: stepSpring(s.rHY, rHYT, dt),
         z: stepSpring(s.rHZ, rHZT, dt),
       },
-      eyeSaccadeX: this.saccadeX,
-      eyeSaccadeY: this.saccadeY,
+      leftUpperLeg: {
+        x: stepSpring(s.lULX, lULXT, dt),
+        y: stepSpring(s.lULY, lULYT, dt),
+        z: stepSpring(s.lULZ, lULZT, dt),
+      },
+      rightUpperLeg: {
+        x: stepSpring(s.rULX, rULXT, dt),
+        y: stepSpring(s.rULY, rULYT, dt),
+        z: stepSpring(s.rULZ, rULZT, dt),
+      },
+      leftLowerLeg: {
+        x: stepSpring(s.lLLX, lLLXT, dt),
+        y: 0,
+        z: 0,
+      },
+      rightLowerLeg: {
+        x: stepSpring(s.rLLX, rLLXT, dt),
+        y: 0,
+        z: 0,
+      },
+      eyeSaccadeX: gazeTargetX,
+      eyeSaccadeY: gazeTargetY,
+      activePosture: effectivePosture,
+      activeGaze: effectiveGaze,
     };
   }
 }

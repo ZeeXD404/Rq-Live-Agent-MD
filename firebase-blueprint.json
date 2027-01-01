@@ -116,6 +116,51 @@
         }
       },
       "required": ["ownerId", "fact", "category", "createdAt"]
+    },
+    "WakeAlarm": {
+      "title": "WakeAlarm",
+      "description": "Persistent wake-up alarm scheduled by The Creator or Red Queen.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID owning this alarm."
+        },
+        "time": {
+          "type": "string",
+          "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$",
+          "description": "24-hour local wake-up time in HH:MM format."
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Short label for the alarm."
+        },
+        "repeat": {
+          "type": "string",
+          "enum": ["once", "daily", "weekdays", "weekends"],
+          "description": "Recurrence pattern for the alarm."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether the alarm is currently armed."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when alarm was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when alarm was last updated."
+        }
+      },
+      "required": ["ownerId", "time", "label", "repeat", "enabled", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -130,6 +175,10 @@
     "/users/{userId}/memories/{memoryId}": {
       "schema": { "$ref": "MemoryFact" },
       "description": "Owner-scoped durable long-term facts remembered by Red Queen."
+    },
+    "/users/{userId}/alarms/{alarmId}": {
+      "schema": { "$ref": "WakeAlarm" },
+      "description": "Owner-scoped automatic wake-up alarms scheduled for Red Queen."
     }
   }
 }

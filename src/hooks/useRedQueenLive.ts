@@ -13,10 +13,28 @@ import {
   type VisemeWeights,
 } from "../lib/expressions";
 import {
+  normalizeBodyDirective,
   normalizeGesture,
+  type BodyControlDirective,
   type GestureType,
 } from "../lib/kinematics";
+import type { AlarmItem } from "../lib/alarms";
 import { analyzeSpectrumToVisemes, ZERO_VISEMES } from "../lib/lipsync";
+import { sanitizeCitationUrl, type SearchSource } from "../lib/webSearch";
+
+export type AlarmCommand =
+  | { action: "set"; time: string; label?: string; repeat?: string }
+  | { action: "list" }
+  | { action: "delete"; target: string };
+
+export type CameraFramingPreset = "closeup" | "portrait" | "full";
+
+export type { SearchSource };
+
+export interface ActiveSearchState {
+  query: string;
+  url?: string;
+}
 
 export type CallStatus =
   | "connecting"
@@ -30,6 +48,7 @@ export interface TranscriptMessage {
   role: "user" | "red_queen";
   text: string;
   timestamp: number;
+  sources?: SearchSource[];
 }
 
 export interface VoiceOption {
@@ -50,6 +69,7 @@ export interface AudioMotionFrame {
   micLevel: number;
   isThinking: boolean;
   pendingGesture: { id: number; type: GestureType } | null;
+  pendingBodyControl: { id: number; directive: BodyControlDirective } | null;
 }
 
 interface RedQueenLiveState {
@@ -71,6 +91,7 @@ interface RedQueenLiveState {
   callDurationSec: number;
   liveCaption: string;
   transcript: TranscriptMessage[];
+  activeSearch: ActiveSearchState | null;
   localStream: MediaStream | null;
   micLevel: number;
 }
@@ -82,18 +103,33 @@ const MAX_AUTO_RECONNECTS = 5;
 
 export interface UseRedQueenLiveOptions {
   getMemoryContextPrompt?: () => string;
+  getAlarmContextPrompt?: () => string;
   onRecordTurn?: (role: "user" | "red_queen", text: string, emotion: Emotion) => void;
+  onCameraFramingChange?: (preset: CameraFramingPreset) => void;
+  onAlarmCommand?: (cmd: AlarmCommand) => Promise<Record<string, unknown>>;
 }
 
 export function useRedQueenLive(options: UseRedQueenLiveOptions = {}) {
   const getMemoryContextRef = useRef(options.getMemoryContextPrompt);
+  const getAlarmContextRef = useRef(options.getAlarmContextPrompt);
   const onRecordTurnRef = useRef(options.onRecordTurn);
+  const onCameraFramingChangeRef = useRef(options.onCameraFramingChange);
+  const onAlarmCommandRef = useRef(options.onAlarmCommand);
   useEffect(() => {
     getMemoryContextRef.current = options.getMemoryContextPrompt;
   }, [options.getMemoryContextPrompt]);
   useEffect(() => {
+    getAlarmContextRef.current = options.getAlarmContextPrompt;
+  }, [options.getAlarmContextPrompt]);
+  useEffect(() => {
     onRecordTurnRef.current = options.onRecordTurn;
   }, [options.onRecordTurn]);
+  useEffect(() => {
+    onCameraFramingChangeRef.current = options.onCameraFramingChange;
+  }, [options.onCameraFramingChange]);
+  useEffect(() => {
+    onAlarmCommandRef.current = options.onAlarmCommand;
+  }, [options.onAlarmCommand]);
   const [state, setState] = useState<RedQueenLiveState>({
     status: "connecting",
     errorMessage: null,
@@ -113,6 +149,7 @@ export function useRedQueenLive(options: UseRedQueenLiveOptions = {}) {
     callDurationSec: 0,
     liveCaption: "",
     transcript: [],
+    activeSearch: null,
     localStream: null,
     micLevel: 0,
   });
@@ -163,11 +200,14 @@ export function useRedQueenLive(options: UseRedQueenLiveOptions = {}) {
   });
   const gestureSeqRef = useRef<number>(0);
   const pendingGestureRef = useRef<{ id: number; type: GestureType } | null>(null);
+  const bodyControlSeqRef = useRef<number>(0);
+  const pendingBodyControlRef = useRef<{ id: number; directive: BodyControlDirective } | null>(null);
   const toolCallAwaitingAudioRef = useRef<boolean>(false);
   const activeRedQueenBufferRef = useRef<string>("");
   const activeUserBufferRef = useRef<string>("");
+  const pendingSearchSourcesRef = useRef<SearchSource[]>([]);
 
-  const setThinking = useCallback((thinking: boolean) => {
+  const setThinking = useCallback((thinking: boolean, timeoutMs = 15000) => {
     isThinkingRef.current = thinking;
     if (thinkingTimerRef.current !== null) {
       window.clearTimeout(thinkingTimerRef.current);
@@ -177,9 +217,13 @@ export function useRedQueenLive(options: UseRedQueenLiveOptions = {}) {
       thinkingTimerRef.current = window.setTimeout(() => {
         if (!unmountedRef.current) {
           isThinkingRef.current = false;
-          setState((prev) => (prev.isThinking ? { ...prev, isThinking: false } : prev));
+          setState((prev) =>
+            prev.isThinking || prev.activeSearch
+              ? { ...prev, isThinking: false, activeSearch: null }
+              : prev,
+          );
         }
-      }, 15000);
+      }, timeoutMs);
     }
     setState((prev) => (prev.isThinking !== thinking ? { ...prev, isThinking: thinking } : prev));
   }, []);
@@ -188,6 +232,12 @@ export function useRedQueenLive(options: UseRedQueenLiveOptions = {}) {
     if (gesture === "none") return;
     gestureSeqRef.current += 1;
     pendingGestureRef.current = { id: gestureSeqRef.current, type: gesture };
+  }, []);
+
+  const triggerBodyControl = useCallback((directive: BodyControlDirective) => {
+    const clean = normalizeBodyDirective(directive);
+    bodyControlSeqRef.current += 1;
+    pendingBodyControlRef.current = { id: bodyControlSeqRef.current, directive: clean };
   }, []);
 
   const applyEmotion = useCallback(
@@ -516,18 +566,37 @@ export function useRedQueenLive(options: UseRedQueenLiveOptions = {}) {
     }
   }, []);
 
+  const mergeSources = (existing: SearchSource[] | undefined, incoming: SearchSource[]): SearchSource[] => {
+    const map = new Map<string, SearchSource>();
+    for (const src of existing ?? []) map.set(src.url, src);
+    for (const src of incoming) map.set(src.url, src);
+    return Array.from(map.values()).slice(0, 8);
+  };
+
   const appendTranscript = useCallback((role: "user" | "red_queen", delta: string) => {
     if (!delta) return;
 
     setState((prev) => {
       const ref = role === "red_queen" ? pendingRedQueenMsgIdRef : pendingUserMsgIdRef;
       const currentId = ref.current;
+      const attachedSources =
+        role === "red_queen" && pendingSearchSourcesRef.current.length > 0
+          ? pendingSearchSourcesRef.current.splice(0, pendingSearchSourcesRef.current.length)
+          : [];
+
       if (currentId) {
         const idx = prev.transcript.findIndex((m) => m.id === currentId);
         if (idx !== -1) {
           const updated = [...prev.transcript];
           const nextText = updated[idx].text + delta;
-          updated[idx] = { ...updated[idx], text: nextText };
+          updated[idx] = {
+            ...updated[idx],
+            text: nextText,
+            sources:
+              attachedSources.length > 0
+                ? mergeSources(updated[idx].sources, attachedSources)
+                : updated[idx].sources,
+          };
           return {
             ...prev,
             transcript: updated,
@@ -538,10 +607,14 @@ export function useRedQueenLive(options: UseRedQueenLiveOptions = {}) {
 
       const id = `${role}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       ref.current = id;
-      const next = [
-        ...prev.transcript.slice(-39),
-        { id, role, text: delta.trimStart(), timestamp: Date.now() },
-      ];
+      const newMsg: TranscriptMessage = {
+        id,
+        role,
+        text: delta.trimStart(),
+        timestamp: Date.now(),
+        ...(attachedSources.length > 0 ? { sources: attachedSources } : {}),
+      };
+      const next = [...prev.transcript.slice(-39), newMsg];
       return {
         ...prev,
         transcript: next,
@@ -634,11 +707,13 @@ export function useRedQueenLive(options: UseRedQueenLiveOptions = {}) {
       stopAllPlayback();
       pendingRedQueenMsgIdRef.current = null;
       pendingUserMsgIdRef.current = null;
+      pendingSearchSourcesRef.current = [];
 
       setState((prev) => ({
         ...prev,
         status: "connecting",
         errorMessage: null,
+        activeSearch: null,
         reconnecting: isAutoRetry,
         statusDetail: isAutoRetry ? prev.statusDetail : "Menghubungkan ke Red Queen...",
         activeVoice: selectedVoice,
@@ -654,9 +729,10 @@ export function useRedQueenLive(options: UseRedQueenLiveOptions = {}) {
 
       ws.onopen = () => {
         if (unmountedRef.current || myConnId !== connectionIdRef.current) return;
-        // Hydrate Red Queen's long-term conversation memory immediately before upstream Live connects.
+        // Hydrate Red Queen's long-term conversation memory and active alarms immediately before upstream Live connects.
         const memoryContext = getMemoryContextRef.current?.() || "";
-        ws.send(JSON.stringify({ type: "init_memory", context: memoryContext }));
+        const alarmContext = getAlarmContextRef.current?.() || "";
+        ws.send(JSON.stringify({ type: "init_memory", context: memoryContext, alarmContext }));
 
         // Client-side heartbeat ping keeps reverse proxy WebSocket tunnel warm.
         pingTimerRef.current = window.setInterval(() => {
@@ -738,6 +814,139 @@ export function useRedQueenLive(options: UseRedQueenLiveOptions = {}) {
             applyEmotion(emotion, intensity, durationSec, false, gesture);
             break;
           }
+          case "body_control": {
+            const directive = normalizeBodyDirective(msg);
+            if (activeSourcesRef.current.size === 0) {
+              toolCallAwaitingAudioRef.current = true;
+            }
+            triggerBodyControl(directive);
+            const cam = typeof msg.cameraFraming === "string" ? msg.cameraFraming : "";
+            if (cam === "closeup" || cam === "portrait" || cam === "full") {
+              onCameraFramingChangeRef.current?.(cam);
+            }
+            break;
+          }
+          case "alarm_command": {
+            const requestId = typeof msg.requestId === "string" ? msg.requestId : "";
+            const action = typeof msg.action === "string" ? msg.action : "";
+            if (activeSourcesRef.current.size === 0) {
+              toolCallAwaitingAudioRef.current = true;
+            }
+            if (requestId && onAlarmCommandRef.current) {
+              let cmd: AlarmCommand | null = null;
+              if (action === "set" && typeof msg.time === "string") {
+                cmd = {
+                  action: "set",
+                  time: msg.time,
+                  label: typeof msg.label === "string" ? msg.label : undefined,
+                  repeat: typeof msg.repeat === "string" ? msg.repeat : undefined,
+                };
+              } else if (action === "list") {
+                cmd = { action: "list" };
+              } else if (action === "delete" && typeof msg.target === "string") {
+                cmd = { action: "delete", target: msg.target };
+              }
+
+              if (cmd) {
+                void onAlarmCommandRef.current(cmd)
+                  .then((result) => {
+                    if (ws.readyState === WebSocket.OPEN) {
+                      ws.send(JSON.stringify({ type: "alarm_ack", requestId, result }));
+                    }
+                  })
+                  .catch(() => {
+                    if (ws.readyState === WebSocket.OPEN) {
+                      ws.send(
+                        JSON.stringify({
+                          type: "alarm_ack",
+                          requestId,
+                          result: { ok: false, error: "Gagal memproses alarm di perangkat." },
+                        }),
+                      );
+                    }
+                  });
+              } else if (ws.readyState === WebSocket.OPEN) {
+                ws.send(
+                  JSON.stringify({
+                    type: "alarm_ack",
+                    requestId,
+                    result: { ok: false, error: "Perintah alarm tidak valid." },
+                  }),
+                );
+              }
+            } else if (requestId && ws.readyState === WebSocket.OPEN) {
+              ws.send(
+                JSON.stringify({
+                  type: "alarm_ack",
+                  requestId,
+                  result: { ok: false, error: "Pengelola alarm belum siap." },
+                }),
+              );
+            }
+            break;
+          }
+          case "search_status": {
+            const active = Boolean(msg.active);
+            const query = typeof msg.query === "string" ? msg.query.trim() : "";
+            const rawUrl = typeof msg.url === "string" ? sanitizeCitationUrl(msg.url) : null;
+            if (active && query) {
+              toolCallAwaitingAudioRef.current = true;
+              setThinking(true, 32000);
+              setState((prev) => ({
+                ...prev,
+                activeSearch: { query, ...(rawUrl ? { url: rawUrl } : {}) },
+              }));
+            } else {
+              setState((prev) => (prev.activeSearch ? { ...prev, activeSearch: null } : prev));
+            }
+            break;
+          }
+          case "search_results": {
+            const rawSources = Array.isArray(msg.sources) ? msg.sources : [];
+            const validSources: SearchSource[] = [];
+            for (const entry of rawSources) {
+              if (!entry || typeof entry !== "object") continue;
+              const obj = entry as Record<string, unknown>;
+              const url = sanitizeCitationUrl(obj.url);
+              if (!url) continue;
+              const domain =
+                typeof obj.domain === "string" && obj.domain.trim()
+                  ? obj.domain.trim()
+                  : url;
+              const title =
+                typeof obj.title === "string" && obj.title.trim()
+                  ? obj.title.trim()
+                  : domain;
+              validSources.push({ title, url, domain });
+            }
+            if (validSources.length > 0) {
+              const targetId = pendingRedQueenMsgIdRef.current;
+              if (targetId) {
+                setState((prev) => {
+                  const idx = prev.transcript.findIndex((m) => m.id === targetId);
+                  if (idx === -1) {
+                    pendingSearchSourcesRef.current = mergeSources(
+                      pendingSearchSourcesRef.current,
+                      validSources,
+                    );
+                    return prev;
+                  }
+                  const updated = [...prev.transcript];
+                  updated[idx] = {
+                    ...updated[idx],
+                    sources: mergeSources(updated[idx].sources, validSources),
+                  };
+                  return { ...prev, transcript: updated };
+                });
+              } else {
+                pendingSearchSourcesRef.current = mergeSources(
+                  pendingSearchSourcesRef.current,
+                  validSources,
+                );
+              }
+            }
+            break;
+          }
           case "input_transcript": {
             if (typeof msg.text === "string") {
               pendingRedQueenMsgIdRef.current = null;
@@ -789,12 +998,16 @@ export function useRedQueenLive(options: UseRedQueenLiveOptions = {}) {
             }
             pendingRedQueenMsgIdRef.current = null;
             pendingUserMsgIdRef.current = null;
+            pendingSearchSourcesRef.current = [];
+            setState((prev) => (prev.activeSearch ? { ...prev, activeSearch: null } : prev));
             setThinking(false);
             break;
           }
           case "interrupted": {
             stopAllPlayback();
             toolCallAwaitingAudioRef.current = false;
+            pendingSearchSourcesRef.current = [];
+            setState((prev) => (prev.activeSearch ? { ...prev, activeSearch: null } : prev));
             setThinking(false);
             if (activeRedQueenBufferRef.current.trim()) {
               onRecordTurnRef.current?.(
@@ -816,6 +1029,7 @@ export function useRedQueenLive(options: UseRedQueenLiveOptions = {}) {
             setState((prev) => ({
               ...prev,
               status: "error",
+              activeSearch: null,
               reconnecting: false,
               errorMessage: message,
               statusDetail: "Gagal terhubung",
@@ -863,6 +1077,7 @@ export function useRedQueenLive(options: UseRedQueenLiveOptions = {}) {
       setThinking,
       startMicCapture,
       stopAllPlayback,
+      triggerBodyControl,
     ],
   );
 
@@ -959,6 +1174,11 @@ export function useRedQueenLive(options: UseRedQueenLiveOptions = {}) {
       pendingGestureRef.current = null;
     }
 
+    const consumeBodyControl = pendingBodyControlRef.current;
+    if (consumeBodyControl) {
+      pendingBodyControlRef.current = null;
+    }
+
     if (!analyser || !freq || !td || !ctx || activeSourcesRef.current.size === 0) {
       const closed = analyzeSpectrumToVisemes(
         new Uint8Array(0),
@@ -981,6 +1201,7 @@ export function useRedQueenLive(options: UseRedQueenLiveOptions = {}) {
         micLevel: micLevelRef.current,
         isThinking: isThinkingRef.current,
         pendingGesture: consumeGesture,
+        pendingBodyControl: consumeBodyControl,
       };
     }
 
@@ -1019,6 +1240,7 @@ export function useRedQueenLive(options: UseRedQueenLiveOptions = {}) {
       micLevel: micLevelRef.current,
       isThinking: isThinkingRef.current,
       pendingGesture: consumeGesture,
+      pendingBodyControl: consumeBodyControl,
     };
   }, []);
 
@@ -1133,6 +1355,7 @@ export function useRedQueenLive(options: UseRedQueenLiveOptions = {}) {
     clearReconnectTimer();
     clearPingTimer();
     pendingTextsRef.current = [];
+    pendingSearchSourcesRef.current = [];
     setThinking(false);
     if (wsRef.current) {
       const ws = wsRef.current;
@@ -1150,6 +1373,7 @@ export function useRedQueenLive(options: UseRedQueenLiveOptions = {}) {
     setState((prev) => ({
       ...prev,
       status: "ended",
+      activeSearch: null,
       reconnecting: false,
       statusDetail: "Panggilan diakhiri",
       micLevel: 0,
@@ -1164,6 +1388,44 @@ export function useRedQueenLive(options: UseRedQueenLiveOptions = {}) {
     connect(activeVoiceRef.current, true, false);
   }, [connect, ensureOutputAudio]);
 
+  const sendWakeUpPrompt = useCallback(
+    (alarm: AlarmItem) => {
+      ensureOutputAudio();
+      if (!speakerEnabledRef.current) {
+        speakerEnabledRef.current = true;
+        if (gainNodeRef.current && outputCtxRef.current) {
+          gainNodeRef.current.gain.setTargetAtTime(1.0, outputCtxRef.current.currentTime, 0.04);
+        }
+        setState((prev) => ({ ...prev, speakerEnabled: true }));
+      }
+
+      onCameraFramingChangeRef.current?.("closeup");
+      triggerBodyControl({
+        posture: "lean_forward",
+        gaze: "camera",
+        gesture: "wave",
+        durationSec: 12,
+        energy: 0.9,
+      });
+
+      const prompt = `[Pemicu Alarm Otomatis] Sekarang sudah pukul ${alarm.time} (label: "${alarm.label}"). Bangunkan The Creator sekarang juga dengan suara lantang namun tetap dingin, tajam, dan elegan sebagai Red Queen (1-2 kalimat singkat dalam Bahasa Indonesia). Panggil control_body dengan posture='alert' atau 'lean_forward' serta set_expression dengan emotion='neutral' atau 'angry' tipis.`;
+
+      pendingRedQueenMsgIdRef.current = null;
+      const ws = wsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        setThinking(true);
+        ws.send(JSON.stringify({ type: "text", text: prompt }));
+      } else {
+        pendingTextsRef.current.push(prompt);
+        if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+          userEndedRef.current = false;
+          connect(activeVoiceRef.current, false, false);
+        }
+      }
+    },
+    [connect, ensureOutputAudio, setThinking, triggerBodyControl],
+  );
+
   return {
     ...state,
     sampleAudioFrame,
@@ -1173,9 +1435,11 @@ export function useRedQueenLive(options: UseRedQueenLiveOptions = {}) {
     toggleSpeaker,
     unlockAudio,
     sendText,
+    sendWakeUpPrompt,
     selectVoice,
     setManualExpression,
     triggerGesture,
+    triggerBodyControl,
     hangUp,
     reconnect,
   };

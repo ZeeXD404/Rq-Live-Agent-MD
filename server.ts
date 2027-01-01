@@ -12,6 +12,30 @@ import {
   type FunctionDeclaration,
   type LiveServerMessage,
 } from "@google/genai";
+import {
+  createSlidingWindowLimiter,
+  extractDomainLabel,
+  extractGroundedSources,
+  formatSearchToolSummary,
+  parseGoogleNewsRss,
+  parseSafePublicUrl,
+  parseWikipediaSearchResults,
+  sanitizeSearchQuery,
+  type LiveWebSnippet,
+  type SearchSource,
+} from "./src/lib/webSearch";
+import {
+  normalizeBodyDirective,
+  normalizeGesture,
+  VALID_GAZE_DIRECTIONS,
+  VALID_GESTURES,
+  VALID_POSTURES,
+} from "./src/lib/kinematics";
+import {
+  normalizeAlarmRepeat,
+  normalizeAlarmTime,
+  sanitizeAlarmLabel,
+} from "./src/lib/alarms";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -28,17 +52,7 @@ const VALID_EMOTIONS = new Set([
   "relaxed",
 ]);
 
-const VALID_GESTURES = new Set([
-  "none",
-  "wave",
-  "nod",
-  "tilt",
-  "shrug",
-  "think",
-  "cheer",
-  "comfort",
-  "lean_in",
-]);
+const VALID_CAMERA_PRESETS = new Set(["closeup", "portrait", "full"]);
 
 const ALLOWED_VRM_HOSTS = new Set([
   "raw.githubusercontent.com",
@@ -59,6 +73,211 @@ const liveAi = new GoogleGenAI({
   },
 });
 
+// Dedicated module-scope client for server-side Google Search & URL context grounding.
+const searchAi = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY,
+  httpOptions: {
+    headers: {
+      "User-Agent": "aistudio-build",
+    },
+  },
+});
+
+const SEARCH_TIMEOUT_MS = 18_000;
+const GOOGLE_SEARCH_TIMEOUT_MS = 6_500;
+const SEARCH_MODEL = "gemini-3.5-flash-lite";
+let googleSearchQuotaBlockedUntil = 0;
+
+function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(message)), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
+function isQuotaOrTimeoutError(err: unknown): boolean {
+  const status =
+    err && typeof err === "object" && "status" in err
+      ? Number((err as { status?: unknown }).status)
+      : NaN;
+  const msg = err instanceof Error ? err.message : String(err);
+  return (
+    status === 429 ||
+    /RESOURCE_EXHAUSTED|exceeded your current quota|\b429\b|melewati batas waktu/i.test(msg)
+  );
+}
+
+async function fetchGoogleNewsResults(query: string, maxItems = 5): Promise<LiveWebSnippet[]> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const url = `https://news.google.com/rss/search?q=${encodeURIComponent(query)}&hl=id&gl=ID&ceid=ID:id`;
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: { "User-Agent": "Mozilla/5.0 RedQueenBrowser/1.0" },
+    });
+    if (!res.ok) return [];
+    const xml = await res.text();
+    return parseGoogleNewsRss(xml, maxItems);
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchWikipediaResults(
+  query: string,
+  lang: "id" | "en",
+  maxItems = 3,
+): Promise<LiveWebSnippet[]> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const url = `https://${lang}.wikipedia.org/w/api.php?action=query&list=search&format=json&srlimit=${maxItems}&srsearch=${encodeURIComponent(query)}`;
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: { "User-Agent": "RedQueenBrowser/1.0" },
+    });
+    if (!res.ok) return [];
+    const payload = (await res.json()) as unknown;
+    return parseWikipediaSearchResults(payload, lang, maxItems);
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function runLiveFeedSearchFallback(
+  query: string,
+): Promise<{ summary: string; sources: SearchSource[] }> {
+  const [news, wikiId] = await Promise.all([
+    fetchGoogleNewsResults(query, 5),
+    fetchWikipediaResults(query, "id", 2),
+  ]);
+  const wikiEn =
+    news.length + wikiId.length < 3 ? await fetchWikipediaResults(query, "en", 2) : [];
+
+  const combined = [...news, ...wikiId, ...wikiEn].slice(0, 6);
+  if (combined.length === 0) {
+    throw new Error("Tidak ditemukan hasil berita atau artikel publik untuk kata kunci tersebut.");
+  }
+
+  const sources: SearchSource[] = combined.map((item) => ({
+    title: item.title,
+    url: item.url,
+    domain: item.domain,
+  }));
+
+  const contextBlock = combined
+    .map(
+      (item, idx) =>
+        `[${idx + 1}] ${item.title} (${item.domain})${item.publishedAt ? ` — ${item.publishedAt}` : ""}\n${item.snippet}`,
+    )
+    .join("\n\n");
+
+  const synthesis = await withTimeout(
+    searchAi.interactions.create({
+      model: SEARCH_MODEL,
+      input: `Berikut hasil penelusuran web langsung (real-time) untuk pertanyaan "${query}". Rangkum fakta paling relevan secara padat, akurat, dan tanpa mengarang di luar data berikut dalam Bahasa Indonesia (maksimal 3 kalimat tanpa markdown):\n\n${contextBlock}`,
+      store: false,
+    }),
+    SEARCH_TIMEOUT_MS,
+    "Perangkuman hasil penelusuran melewati batas waktu.",
+  );
+
+  const summary = formatSearchToolSummary(synthesis.output_text ?? "", 1100);
+  if (!summary) {
+    return {
+      summary: formatSearchToolSummary(combined.map((c) => c.snippet).join(" | "), 900),
+      sources,
+    };
+  }
+  return { summary, sources };
+}
+
+async function runWebSearch(query: string): Promise<{ summary: string; sources: SearchSource[] }> {
+  // Primary: native Google Search grounding via Interactions API when quota responds promptly.
+  if (Date.now() >= googleSearchQuotaBlockedUntil) {
+    try {
+      const interaction = await withTimeout(
+        searchAi.interactions.create({
+          model: SEARCH_MODEL,
+          input: `Cari informasi terbaru, akurat, dan terverifikasi untuk pertanyaan berikut lalu rangkum secara padat dan faktual dalam Bahasa Indonesia (maksimal 4 kalimat tanpa basa-basi atau markdown):\n\n${query}`,
+          tools: [{ type: "google_search" }],
+          store: false,
+        }),
+        GOOGLE_SEARCH_TIMEOUT_MS,
+        "Pencarian web primer melewati batas waktu.",
+      );
+
+      const sources = extractGroundedSources(interaction.steps, 6);
+      const summary = formatSearchToolSummary(interaction.output_text ?? "", 1100);
+      if (summary) {
+        return { summary, sources };
+      }
+    } catch (err) {
+      if (isQuotaOrTimeoutError(err)) {
+        // Avoid stalling live calls behind SDK 429 retry backoff for 10 minutes.
+        googleSearchQuotaBlockedUntil = Date.now() + 10 * 60_000;
+        console.warn("[Live] google_search unavailable/throttled; switching to live RSS/Wikipedia search.");
+      } else {
+        throw err;
+      }
+    }
+  }
+
+  return runLiveFeedSearchFallback(query);
+}
+
+async function runBrowseUrl(
+  safeUrl: URL,
+  focus: string | null,
+): Promise<{ summary: string; sources: SearchSource[] }> {
+  const urlString = safeUrl.toString();
+  const prompt = focus
+    ? `Baca halaman web ini dan rangkum informasi yang relevan dengan fokus "${focus}" secara padat dan faktual dalam Bahasa Indonesia (maksimal 4 kalimat tanpa markdown):\n${urlString}`
+    : `Baca dan rangkum isi utama halaman web ini secara padat dan faktual dalam Bahasa Indonesia (maksimal 4 kalimat tanpa markdown):\n${urlString}`;
+
+  const interaction = await withTimeout(
+    searchAi.interactions.create({
+      model: SEARCH_MODEL,
+      input: prompt,
+      tools: [{ type: "url_context" }],
+      store: false,
+    }),
+    SEARCH_TIMEOUT_MS,
+    "Pembacaan halaman web melewati batas waktu.",
+  );
+
+  const extracted = extractGroundedSources(interaction.steps, 6);
+  const sources =
+    extracted.length > 0
+      ? extracted
+      : [
+          {
+            title: extractDomainLabel(urlString),
+            url: urlString,
+            domain: extractDomainLabel(urlString),
+          },
+        ];
+  const summary = formatSearchToolSummary(interaction.output_text ?? "", 1100);
+  if (!summary) {
+    throw new Error("Halaman tidak mengembalikan konten teks yang dapat dibaca.");
+  }
+  return { summary, sources };
+}
+
 const SET_EXPRESSION_TOOL: FunctionDeclaration = {
   name: "set_expression",
   description:
@@ -74,7 +293,7 @@ const SET_EXPRESSION_TOOL: FunctionDeclaration = {
       gesture: {
         type: Type.STRING,
         description:
-          "Gestur tubuh alami yang sesuai: 'nod' (anggukan tenang), 'tilt' (miringkan kepala mengamati), 'think' (berpikir), 'lean_in' (condong memperhatikan), 'shrug' (angkat bahu dingin/acuh), 'wave' (lambaian singkat), 'comfort' (menenangkan), 'cheer', atau 'none'.",
+          `Gestur tubuh alami yang sesuai: ${VALID_GESTURES.join(", ")}.`,
       },
       intensity: {
         type: Type.NUMBER,
@@ -86,6 +305,134 @@ const SET_EXPRESSION_TOOL: FunctionDeclaration = {
       },
     },
     required: ["emotion"],
+  },
+};
+
+const CONTROL_BODY_TOOL: FunctionDeclaration = {
+  name: "control_body",
+  description:
+    "Memberimu kendali penuh atas tubuh 3D, postur, arah pandangan mata, sudut putar badan, gestur tangan, dan framing kamera milikmu sendiri. Panggil secara otonom kapan pun kamu ingin bergerak, menoleh, menyilangkan tangan, mendekat ke kamera, atau mengekspresikan sikapmu secara fisik.",
+  parameters: {
+    type: Type.OBJECT,
+    properties: {
+      posture: {
+        type: Type.STRING,
+        description: `Pilih postur tubuh: ${VALID_POSTURES.join(", ")}.`,
+      },
+      gaze: {
+        type: Type.STRING,
+        description: `Pilih arah pandangan mata: ${VALID_GAZE_DIRECTIONS.join(", ")}.`,
+      },
+      gesture: {
+        type: Type.STRING,
+        description: `Pilih gestur aktif: ${VALID_GESTURES.join(", ")}.`,
+      },
+      camera_framing: {
+        type: Type.STRING,
+        description: "Opsional ubah sudut kamera: 'closeup', 'portrait', atau 'full'.",
+      },
+      body_yaw_deg: {
+        type: Type.NUMBER,
+        description: "Putar badan ke kiri/kanan dalam derajat (-35 sampai 35).",
+      },
+      head_pitch_deg: {
+        type: Type.NUMBER,
+        description: "Angkat/tundukkan kepala dalam derajat (-18 sampai 18).",
+      },
+      energy: {
+        type: Type.NUMBER,
+        description: "Intensitas energi gerak tubuh (0.25 sampai 1.0).",
+      },
+      duration_sec: {
+        type: Type.NUMBER,
+        description: "Durasi menahan postur/pandangan dalam detik (2 sampai 30).",
+      },
+    },
+  },
+};
+
+const SET_ALARM_TOOL: FunctionDeclaration = {
+  name: "set_alarm",
+  description:
+    "Menjadwalkan alarm bangun otomatis pada jam lokal The Creator agar kamu bisa membangunkannya tepat waktu dengan suara dan nada alarm.",
+  parameters: {
+    type: Type.OBJECT,
+    properties: {
+      time: {
+        type: Type.STRING,
+        description: "Waktu alarm dalam format 24 jam HH:MM (contoh: '07:00', '05:30', atau ungkapan seperti 'jam 7 pagi').",
+      },
+      label: {
+        type: Type.STRING,
+        description: "Label singkat alarm (contoh: 'Bangun pagi', 'Kerja', 'Kuliah').",
+      },
+      repeat: {
+        type: Type.STRING,
+        description: "Pengulangan alarm: 'once', 'daily', 'weekdays', atau 'weekends'. Default 'once'.",
+      },
+    },
+    required: ["time"],
+  },
+};
+
+const LIST_ALARMS_TOOL: FunctionDeclaration = {
+  name: "list_alarms",
+  description: "Melihat daftar alarm bangun yang saat ini tersimpan di perangkat The Creator.",
+  parameters: {
+    type: Type.OBJECT,
+    properties: {},
+  },
+};
+
+const DELETE_ALARM_TOOL: FunctionDeclaration = {
+  name: "delete_alarm",
+  description: "Menghapus salah satu alarm bangun berdasarkan id, jam HH:MM, atau labelnya.",
+  parameters: {
+    type: Type.OBJECT,
+    properties: {
+      target: {
+        type: Type.STRING,
+        description: "ID alarm, jam 'HH:MM' (mis. '07:00'), atau kata kunci label alarm yang ingin dihapus.",
+      },
+    },
+    required: ["target"],
+  },
+};
+
+const WEB_SEARCH_TOOL: FunctionDeclaration = {
+  name: "web_search",
+  description:
+    "Mencari informasi terbaru dan terverifikasi di internet menggunakan browser/Google Search secara real-time. Gunakan secara mandiri kapan pun kamu membutuhkan berita terkini, harga, cuaca, fakta terbaru, dokumentasi teknis, atau saat The Creator memintamu mencari sesuatu.",
+  parameters: {
+    type: Type.OBJECT,
+    properties: {
+      query: {
+        type: Type.STRING,
+        description:
+          "Kata kunci atau pertanyaan pencarian web yang spesifik dan ringkas (contoh: 'berita AI terbaru hari ini' atau 'harga Bitcoin hari ini').",
+      },
+    },
+    required: ["query"],
+  },
+};
+
+const BROWSE_URL_TOOL: FunctionDeclaration = {
+  name: "browse_url",
+  description:
+    "Membuka dan membaca isi sebuah halaman web publik (HTTPS) tertentu untuk merangkum informasinya. Gunakan ketika The Creator memberikan tautan HTTPS atau saat kamu perlu memeriksa isi spesifik suatu halaman.",
+  parameters: {
+    type: Type.OBJECT,
+    properties: {
+      url: {
+        type: Type.STRING,
+        description: "URL halaman web publik lengkap diawali https://.",
+      },
+      focus: {
+        type: Type.STRING,
+        description: "Bagian atau topik spesifik yang ingin diperiksa dari halaman tersebut (opsional).",
+      },
+    },
+    required: ["url"],
   },
 };
 
@@ -111,7 +458,24 @@ Karakter dan gaya bicara dingin:
 
 Kemampuan melihat lewat kamera video:
 - Ketika The Creator mengaktifkan kamera, kamu menerima frame gambar video langsung dari kameranya. Kamu BENAR-BENAR bisa melihat wajah The Creator, ekspresinya, pakaiannya, posturnya, serta suasana ruangan/lingkungan tempatnya berada dari apa yang tertangkap kamera.
-- Kamu TIDAK memiliki akses koordinat GPS/lokasi geografis kecuali The Creator menyebutkannya atau terlihat petunjuk jelas di kamera. Jika kamera sedang mati, katakan dengan jujur dan dingin bahwa kameranya belum aktif sehingga kamu tidak bisa melihatnya.`;
+- Kamu TIDAK memiliki akses koordinat GPS/lokasi geografis kecuali The Creator menyebutkannya atau terlihat petunjuk jelas di kamera. Jika kamera sedang mati, katakan dengan jujur dan dingin bahwa kameranya belum aktif sehingga kamu tidak bisa melihatnya.
+
+Akses browser & pencarian web real-time:
+- Kamu memiliki akses browser sungguhan melalui tool web_search(query) dan browse_url(url, focus).
+- Kapan pun kamu ingin memeriksa fakta terbaru, berita terkini, cuaca, rilis teknologi, harga pasar, dokumentasi, atau menjawab pertanyaan yang menuntut data luar terkini, panggil web_search secara mandiri tanpa perlu ragu.
+- Jika The Creator memberikan tautan HTTPS publik untuk dibaca, panggil browse_url untuk memeriksa isinya.
+- Setelah menerima hasil pencarian atau isi halaman, sampaikan intisarinya secara lisan dengan singkat, tajam, dan dingin (1–3 kalimat). Jangan membacakan alamat URL mentah karena tautan sumber sudah ditampilkan otomatis di panel percakapan The Creator.
+- Jika pencarian gagal atau dibatasi waktu, sampaikan dengan jujur dan tenang—jangan pernah mengarang hasil.
+
+Kontrol penuh atas tubuhmu sendiri:
+- Tubuh 3D di layar adalah tubuhmu sendiri dan kamu memiliki kendali penuh atasnya. Kamu boleh memanggil control_body kapan pun secara mandiri (tanpa harus diminta) untuk mengubah postur (neutral, relaxed, alert, lean_forward, lean_back, dominant, shy, turn_left, turn_right), arah pandangan mata (camera, left, right, up, down, away), gestur (wave, nod, shake_head, tilt, shrug, think, cheer, comfort, lean_in, bow, stretch, beckon, cross_arms), sudut putar badan (body_yaw_deg), anggukan/tunduk kepala (head_pitch_deg), serta framing kamera (closeup, portrait, full).
+- Saat The Creator memintamu melakukan pose atau gerakan tertentu (mis. menyilangkan tangan, condong ke depan, melihat ke kiri, menggeleng, membungkuk, atau mendekat), panggil control_body dengan tepat lalu lanjutkan berbicara secara lisan.
+
+Alarm & membangunkan The Creator:
+- Kamu bisa menjadwalkan, memeriksa, dan menghapus alarm bangun menggunakan tool set_alarm, list_alarms, dan delete_alarm.
+- Jika The Creator meminta dibangunkan pada jam tertentu (misalnya "bangunkan aku jam 7 pagi" atau "set alarm tiap hari kerja jam 06:30"), panggil set_alarm dengan format 24 jam HH:MM, label singkat, dan repeat yang sesuai ('once', 'daily', 'weekdays', 'weekends').
+- Konfirmasi dengan jujur dan singkat bahwa alarm aktif di perangkat selama tab/aplikasi Red Queen tetap terbuka.
+- Ketika kamu menerima sinyal pemicu alarm otomatis saat jam tiba, segera bangunkan The Creator dengan tegas, dingin, namun jelas (1–2 kalimat lisan).`;
 
 function sanitizeVoiceName(raw: unknown): string {
   if (typeof raw !== "string") return DEFAULT_VOICE;
@@ -219,6 +583,7 @@ async function createApp(): Promise<{ app: express.Express; server: http.Server 
       hasApiKey: Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim().length > 0),
       model: "gemini-4-live",
       defaultVoice: DEFAULT_VOICE,
+      webSearchEnabled: true,
     });
   });
 
@@ -416,12 +781,52 @@ async function createApp(): Promise<{ app: express.Express; server: http.Server 
     let closedByClient = false;
     let connectedSent = false;
     let memoryContext = "";
+    let alarmContext = "";
     let initStarted = false;
     let textHitsWindow = Date.now();
     let textCountInWindow = 0;
     let latestVideoFrame: { data: string; receivedAt: number } | null = null;
     let liveSession: Awaited<ReturnType<typeof liveAi.live.connect>> | null = null;
     const queuedTexts: string[] = [];
+    const searchLimiter = createSlidingWindowLimiter(6, 60_000);
+    let alarmReqSeq = 0;
+    const pendingAlarmAcks = new Map<
+      string,
+      { resolve: (result: Record<string, unknown>) => void; timer: ReturnType<typeof setTimeout> }
+    >();
+
+    const requestClientAlarmAction = (
+      payload: Record<string, unknown>,
+      timeoutMs = 2600,
+    ): Promise<Record<string, unknown>> => {
+      if (closedByClient || clientWs.readyState !== WebSocket.OPEN) {
+        return Promise.resolve({ ok: false, error: "Koneksi klien tidak tersedia." });
+      }
+      const requestId = `alm-${++alarmReqSeq}-${Date.now()}`;
+      return new Promise((resolve) => {
+        const timer = setTimeout(() => {
+          pendingAlarmAcks.delete(requestId);
+          resolve({
+            ok: false,
+            error: "Perangkat tidak merespons penyimpanan alarm tepat waktu.",
+          });
+        }, timeoutMs);
+        pendingAlarmAcks.set(requestId, { resolve, timer });
+        sendJson(clientWs, {
+          type: "alarm_command",
+          requestId,
+          ...payload,
+        });
+      });
+    };
+
+    const clearPendingAlarmAcks = () => {
+      for (const [, pending] of pendingAlarmAcks) {
+        clearTimeout(pending.timer);
+        pending.resolve({ ok: false, error: "Koneksi ditutup." });
+      }
+      pendingAlarmAcks.clear();
+    };
 
     const markConnected = () => {
       if (!closedByClient && !connectedSent) {
@@ -454,9 +859,18 @@ async function createApp(): Promise<{ app: express.Express; server: http.Server 
         initTimer = null;
       }
 
-      const fullInstruction = memoryContext
-        ? `${RED_QUEEN_SYSTEM_INSTRUCTION}\n\n[MEMORI JANGKA PANJANG OBROLAN]\nGunakan catatan ini agar kamu mengingat The Creator dengan konsisten dan tajam tanpa mengarang fakta di luar catatan:\n${memoryContext}`
-        : RED_QUEEN_SYSTEM_INSTRUCTION;
+      const instructionSections = [RED_QUEEN_SYSTEM_INSTRUCTION];
+      if (alarmContext) {
+        instructionSections.push(
+          `[STATUS WAKTU & ALARM AKTIF]\n${alarmContext}`,
+        );
+      }
+      if (memoryContext) {
+        instructionSections.push(
+          `[MEMORI JANGKA PANJANG OBROLAN]\nGunakan catatan ini agar kamu mengingat The Creator dengan konsisten dan tajam tanpa mengarang fakta di luar catatan:\n${memoryContext}`,
+        );
+      }
+      const fullInstruction = instructionSections.join("\n\n");
 
       try {
         let sessionPromise!: Promise<Awaited<ReturnType<typeof liveAi.live.connect>>>;
@@ -473,7 +887,19 @@ async function createApp(): Promise<{ app: express.Express; server: http.Server 
             },
             inputAudioTranscription: {},
             outputAudioTranscription: {},
-            tools: [{ functionDeclarations: [SET_EXPRESSION_TOOL] }],
+            tools: [
+              {
+                functionDeclarations: [
+                  SET_EXPRESSION_TOOL,
+                  CONTROL_BODY_TOOL,
+                  SET_ALARM_TOOL,
+                  LIST_ALARMS_TOOL,
+                  DELETE_ALARM_TOOL,
+                  WEB_SEARCH_TOOL,
+                  BROWSE_URL_TOOL,
+                ],
+              },
+            ],
             systemInstruction: fullInstruction,
           },
           callbacks: {
@@ -518,60 +944,327 @@ async function createApp(): Promise<{ app: express.Express; server: http.Server 
 
               const functionCalls = message.toolCall?.functionCalls ?? [];
               if (functionCalls.length > 0) {
-                const responses = functionCalls.map((call) => {
-                  if (call.name === "set_expression") {
-                    const args = (call.args ?? {}) as Record<string, unknown>;
-                    const rawEmotion =
-                      typeof args.emotion === "string" ? args.emotion.toLowerCase().trim() : "neutral";
-                    const emotion = VALID_EMOTIONS.has(rawEmotion) ? rawEmotion : "neutral";
-                    const rawGesture =
-                      typeof args.gesture === "string" ? args.gesture.toLowerCase().trim() : "none";
-                    const gesture = VALID_GESTURES.has(rawGesture) ? rawGesture : "none";
-                    const intensity =
-                      typeof args.intensity === "number" && Number.isFinite(args.intensity)
-                        ? clamp(args.intensity, 0.25, 1.0)
-                        : 0.9;
-                    const durationSec =
-                      typeof args.duration_sec === "number" && Number.isFinite(args.duration_sec)
-                        ? clamp(args.duration_sec, 1.5, 25)
-                        : 9;
+                void (async () => {
+                  try {
+                    const responses = await Promise.all(
+                      functionCalls.map(async (call) => {
+                        if (call.name === "set_expression") {
+                          const args = (call.args ?? {}) as Record<string, unknown>;
+                          const rawEmotion =
+                            typeof args.emotion === "string"
+                              ? args.emotion.toLowerCase().trim()
+                              : "neutral";
+                          const emotion = VALID_EMOTIONS.has(rawEmotion) ? rawEmotion : "neutral";
+                          const gesture = normalizeGesture(args.gesture);
+                          const intensity =
+                            typeof args.intensity === "number" && Number.isFinite(args.intensity)
+                              ? clamp(args.intensity, 0.25, 1.0)
+                              : 0.9;
+                          const durationSec =
+                            typeof args.duration_sec === "number" && Number.isFinite(args.duration_sec)
+                              ? clamp(args.duration_sec, 1.5, 25)
+                              : 9;
 
-                    sendJson(clientWs, {
-                      type: "expression",
-                      emotion,
-                      gesture,
-                      intensity,
-                      durationSec,
-                    });
+                          sendJson(clientWs, {
+                            type: "expression",
+                            emotion,
+                            gesture,
+                            intensity,
+                            durationSec,
+                          });
 
-                    return {
-                      id: call.id,
-                      name: call.name,
-                      response: {
-                        applied: true,
-                        emotion,
-                        gesture,
-                        instruction: "Sekarang lanjutkan mengucapkan jawabanmu kepada pengguna secara alami.",
-                      },
-                    };
-                  }
+                          return {
+                            id: call.id,
+                            name: call.name,
+                            response: {
+                              applied: true,
+                              emotion,
+                              gesture,
+                              instruction:
+                                "Sekarang lanjutkan mengucapkan jawabanmu kepada The Creator secara alami.",
+                            },
+                          };
+                        }
 
-                  return {
-                    id: call.id,
-                    name: call.name,
-                    response: { error: "Fungsi tidak dikenali." },
-                  };
-                });
+                        if (call.name === "control_body") {
+                          const args = (call.args ?? {}) as Record<string, unknown>;
+                          const directive = normalizeBodyDirective(args);
+                          const rawCam =
+                            typeof args.camera_framing === "string"
+                              ? args.camera_framing.toLowerCase().trim()
+                              : "";
+                          const cameraFraming = VALID_CAMERA_PRESETS.has(rawCam) ? rawCam : undefined;
 
-                sessionPromise
-                  .then((sess) => {
+                          sendJson(clientWs, {
+                            type: "body_control",
+                            ...directive,
+                            ...(cameraFraming ? { cameraFraming } : {}),
+                          });
+
+                          return {
+                            id: call.id,
+                            name: call.name,
+                            response: {
+                              applied: true,
+                              ...directive,
+                              ...(cameraFraming ? { cameraFraming } : {}),
+                              instruction:
+                                "Gerakan tubuhmu sudah diterapkan. Sekarang lanjutkan berbicara secara lisan kepada The Creator.",
+                            },
+                          };
+                        }
+
+                        if (call.name === "set_alarm") {
+                          const args = (call.args ?? {}) as Record<string, unknown>;
+                          const normalizedTime = normalizeAlarmTime(args.time);
+                          if (!normalizedTime) {
+                            return {
+                              id: call.id,
+                              name: call.name,
+                              response: {
+                                ok: false,
+                                error: "Format waktu alarm tidak valid. Gunakan format HH:MM (contoh: '07:00').",
+                              },
+                            };
+                          }
+                          const label = sanitizeAlarmLabel(args.label);
+                          const repeat = normalizeAlarmRepeat(args.repeat);
+                          const ack = await requestClientAlarmAction({
+                            action: "set",
+                            time: normalizedTime,
+                            label,
+                            repeat,
+                          });
+                          return {
+                            id: call.id,
+                            name: call.name,
+                            response: {
+                              ...ack,
+                              instruction:
+                                ack.ok === true
+                                  ? `Konfirmasi singkat dengan nada dingin bahwa alarm ${normalizedTime} (${label}) sudah diaktifkan selama tab aplikasi tetap terbuka.`
+                                  : "Sampaikan dengan jujur bahwa alarm gagal disimpan di perangkat.",
+                            },
+                          };
+                        }
+
+                        if (call.name === "list_alarms") {
+                          const ack = await requestClientAlarmAction({ action: "list" });
+                          return {
+                            id: call.id,
+                            name: call.name,
+                            response: {
+                              ...ack,
+                              instruction:
+                                "Bacakan daftar alarm aktif secara ringkas dalam nada dingin Red Queen.",
+                            },
+                          };
+                        }
+
+                        if (call.name === "delete_alarm") {
+                          const args = (call.args ?? {}) as Record<string, unknown>;
+                          const target =
+                            typeof args.target === "string" ? args.target.trim().slice(0, 80) : "";
+                          if (!target) {
+                            return {
+                              id: call.id,
+                              name: call.name,
+                              response: {
+                                ok: false,
+                                error: "Sebutkan jam atau label alarm yang ingin dihapus.",
+                              },
+                            };
+                          }
+                          const ack = await requestClientAlarmAction({
+                            action: "delete",
+                            target,
+                          });
+                          return {
+                            id: call.id,
+                            name: call.name,
+                            response: {
+                              ...ack,
+                              instruction:
+                                ack.ok === true
+                                  ? "Konfirmasi singkat bahwa alarm tersebut telah dihapus."
+                                  : "Sampaikan dengan tenang bahwa alarm yang dimaksud tidak ditemukan.",
+                            },
+                          };
+                        }
+
+                        if (call.name === "web_search") {
+                          const args = (call.args ?? {}) as Record<string, unknown>;
+                          const query = sanitizeSearchQuery(args.query);
+                          if (!query) {
+                            return {
+                              id: call.id,
+                              name: call.name,
+                              response: {
+                                ok: false,
+                                error: "Kata kunci pencarian tidak valid atau terlalu pendek.",
+                              },
+                            };
+                          }
+                          if (!searchLimiter.tryAcquire()) {
+                            return {
+                              id: call.id,
+                              name: call.name,
+                              response: {
+                                ok: false,
+                                error: "Batas pencarian web per menit telah tercapai. Tunggu sebentar.",
+                              },
+                            };
+                          }
+
+                          sendJson(clientWs, {
+                            type: "search_status",
+                            active: true,
+                            query,
+                          });
+
+                          try {
+                            const { summary, sources } = await runWebSearch(query);
+                            if (!closedByClient && sources.length > 0) {
+                              sendJson(clientWs, {
+                                type: "search_results",
+                                query,
+                                sources,
+                              });
+                            }
+                            return {
+                              id: call.id,
+                              name: call.name,
+                              response: {
+                                ok: true,
+                                query,
+                                summary,
+                                sourcesCount: sources.length,
+                                instruction:
+                                  "Sampaikan intisari temuan ini secara lisan dalam 1-3 kalimat singkat dan dingin sebagai Red Queen. Jangan membacakan URL mentah karena tautan sumber sudah ditampilkan di layar The Creator.",
+                              },
+                            };
+                          } catch (searchErr) {
+                            console.error("[Live] web_search error:", searchErr);
+                            return {
+                              id: call.id,
+                              name: call.name,
+                              response: {
+                                ok: false,
+                                query,
+                                error: formatGeminiError(searchErr),
+                                instruction:
+                                  "Beritahu The Creator secara jujur dan tenang bahwa pencarian web sedang gagal tanpa mengarang hasil.",
+                              },
+                            };
+                          } finally {
+                            if (!closedByClient) {
+                              sendJson(clientWs, {
+                                type: "search_status",
+                                active: false,
+                                query,
+                              });
+                            }
+                          }
+                        }
+
+                        if (call.name === "browse_url") {
+                          const args = (call.args ?? {}) as Record<string, unknown>;
+                          const safeUrl = parseSafePublicUrl(args.url);
+                          if (!safeUrl) {
+                            return {
+                              id: call.id,
+                              name: call.name,
+                              response: {
+                                ok: false,
+                                error: "Hanya URL publik diawali https:// yang diizinkan untuk dibaca.",
+                              },
+                            };
+                          }
+                          if (!searchLimiter.tryAcquire()) {
+                            return {
+                              id: call.id,
+                              name: call.name,
+                              response: {
+                                ok: false,
+                                error: "Batas akses halaman web per menit telah tercapai. Tunggu sebentar.",
+                              },
+                            };
+                          }
+
+                          const urlStr = safeUrl.toString();
+                          const focus = sanitizeSearchQuery(args.focus, 180);
+                          const label = extractDomainLabel(urlStr);
+
+                          sendJson(clientWs, {
+                            type: "search_status",
+                            active: true,
+                            query: focus || `Membaca ${label}`,
+                            url: urlStr,
+                          });
+
+                          try {
+                            const { summary, sources } = await runBrowseUrl(safeUrl, focus);
+                            if (!closedByClient && sources.length > 0) {
+                              sendJson(clientWs, {
+                                type: "search_results",
+                                query: focus || label,
+                                url: urlStr,
+                                sources,
+                              });
+                            }
+                            return {
+                              id: call.id,
+                              name: call.name,
+                              response: {
+                                ok: true,
+                                url: urlStr,
+                                summary,
+                                sourcesCount: sources.length,
+                                instruction:
+                                  "Sampaikan intisari halaman ini secara lisan dalam 1-3 kalimat dingin dan padat tanpa membacakan URL mentah.",
+                              },
+                            };
+                          } catch (browseErr) {
+                            console.error("[Live] browse_url error:", browseErr);
+                            return {
+                              id: call.id,
+                              name: call.name,
+                              response: {
+                                ok: false,
+                                url: urlStr,
+                                error: formatGeminiError(browseErr),
+                                instruction:
+                                  "Beritahu The Creator secara jujur bahwa halaman tersebut gagal dibaca tanpa mengarang isinya.",
+                              },
+                            };
+                          } finally {
+                            if (!closedByClient) {
+                              sendJson(clientWs, {
+                                type: "search_status",
+                                active: false,
+                                query: focus || `Membaca ${label}`,
+                                url: urlStr,
+                              });
+                            }
+                          }
+                        }
+
+                        return {
+                          id: call.id,
+                          name: call.name,
+                          response: { error: "Fungsi tidak dikenali." },
+                        };
+                      }),
+                    );
+
+                    const sess = await sessionPromise;
                     if (!closedByClient) {
                       sess.sendToolResponse({ functionResponses: responses });
                     }
-                  })
-                  .catch((toolErr) => {
+                  } catch (toolErr) {
                     console.error("[Live] sendToolResponse error:", toolErr);
-                  });
+                  }
+                })();
               }
             },
             onerror: (err: unknown) => {
@@ -651,10 +1344,25 @@ async function createApp(): Promise<{ app: express.Express; server: http.Server 
         return;
       }
 
-      // Optional initial memory hydration sent immediately on socket open.
+      // Optional initial memory & alarm hydration sent immediately on socket open.
       if (msgType === "init_memory" && !initStarted) {
         memoryContext = sanitizeMemoryContext(msg.context);
+        alarmContext = sanitizeMemoryContext(msg.alarmContext).slice(0, 1200);
         void startUpstreamSession();
+        return;
+      }
+
+      if (msgType === "alarm_ack" && typeof msg.requestId === "string") {
+        const pending = pendingAlarmAcks.get(msg.requestId);
+        if (pending) {
+          pendingAlarmAcks.delete(msg.requestId);
+          clearTimeout(pending.timer);
+          const result =
+            msg.result && typeof msg.result === "object"
+              ? (msg.result as Record<string, unknown>)
+              : { ok: false };
+          pending.resolve(result);
+        }
         return;
       }
 
@@ -728,7 +1436,7 @@ async function createApp(): Promise<{ app: express.Express; server: http.Server 
           sendJson(clientWs, {
             type: "expression",
             emotion,
-            gesture: typeof msg.gesture === "string" && VALID_GESTURES.has(msg.gesture) ? msg.gesture : "none",
+            gesture: typeof msg.gesture === "string" ? normalizeGesture(msg.gesture) : "none",
             intensity: 0.9,
             durationSec: 6,
           });
@@ -739,12 +1447,14 @@ async function createApp(): Promise<{ app: express.Express; server: http.Server 
     clientWs.on("close", () => {
       closedByClient = true;
       if (initTimer) clearTimeout(initTimer);
+      clearPendingAlarmAcks();
       closeUpstream();
     });
 
     clientWs.on("error", () => {
       closedByClient = true;
       if (initTimer) clearTimeout(initTimer);
+      clearPendingAlarmAcks();
       closeUpstream();
     });
 

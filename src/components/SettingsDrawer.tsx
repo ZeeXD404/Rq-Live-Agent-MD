@@ -1,6 +1,14 @@
 import { useState, type FormEvent } from "react";
 import type { User } from "firebase/auth";
-import { Cloud, CloudOff, Plus, Trash2, Upload, X } from "lucide-react";
+import { AlarmClock, Bell, Cloud, CloudOff, Plus, Trash2, Upload, X } from "lucide-react";
+import {
+  ALARM_REPEAT_LABELS_ID,
+  formatTimeUntilAlarm,
+  getNextAlarmDate,
+  VALID_ALARM_REPEATS,
+  type AlarmItem,
+  type AlarmRepeat,
+} from "../lib/alarms";
 import {
   EMOTION_LABELS_ID,
   EMOTION_LIST,
@@ -10,6 +18,7 @@ import type { MemoryCategory, MemoryFactItem } from "../lib/memory";
 import {
   GITHUB_VRM_MODELS,
   normalizeGithubVrmUrl,
+  type VrmCategory,
   type VrmModelOption,
 } from "../lib/vrmCatalog";
 import type { VoiceOption } from "../hooks/useRedQueenLive";
@@ -39,12 +48,30 @@ interface SettingsDrawerProps {
   onAddMemoryFact: (fact: string, category?: MemoryCategory) => Promise<void>;
   onDeleteMemoryFact: (factId: string) => Promise<void>;
   onClearAllMemory: () => Promise<void>;
+  alarms: AlarmItem[];
+  clockTick: number;
+  notificationPermission: NotificationPermission;
+  onAddAlarm: (input: { time: string; label?: string; repeat?: AlarmRepeat }) => Promise<AlarmItem | null>;
+  onToggleAlarm: (alarmId: string) => Promise<void>;
+  onDeleteAlarm: (alarmId: string) => Promise<boolean>;
+  onTestAlarm: () => void;
+  onRequestNotificationPermission: () => Promise<NotificationPermission>;
 }
 
 const CAMERA_PRESETS: Array<{ id: CameraPreset; label: string }> = [
   { id: "closeup", label: "Close-up" },
   { id: "portrait", label: "Potret" },
   { id: "full", label: "Seluruh Tubuh" },
+];
+
+type ModelFilter = "all" | VrmCategory;
+
+const MODEL_FILTERS: Array<{ id: ModelFilter; label: string }> = [
+  { id: "all", label: "Semua" },
+  { id: "genshin", label: "Genshin" },
+  { id: "chibi", label: "Chibi" },
+  { id: "red-queen", label: "Red Queen" },
+  { id: "anime", label: "Anime" },
 ];
 
 export function SettingsDrawer({
@@ -71,13 +98,31 @@ export function SettingsDrawer({
   onAddMemoryFact,
   onDeleteMemoryFact,
   onClearAllMemory,
+  alarms,
+  clockTick,
+  notificationPermission,
+  onAddAlarm,
+  onToggleAlarm,
+  onDeleteAlarm,
+  onTestAlarm,
+  onRequestNotificationPermission,
 }: SettingsDrawerProps) {
   const [customUrl, setCustomUrl] = useState("");
   const [urlError, setUrlError] = useState<string | null>(null);
   const [newFact, setNewFact] = useState("");
   const [confirmClear, setConfirmClear] = useState(false);
+  const [modelFilter, setModelFilter] = useState<ModelFilter>("all");
+  const [alarmTime, setAlarmTime] = useState("07:00");
+  const [alarmLabel, setAlarmLabel] = useState("");
+  const [alarmRepeat, setAlarmRepeat] = useState<AlarmRepeat>("daily");
+  const [alarmFeedback, setAlarmFeedback] = useState<string | null>(null);
 
   if (!open) return null;
+
+  const filteredModels =
+    modelFilter === "all"
+      ? GITHUB_VRM_MODELS
+      : GITHUB_VRM_MODELS.filter((m) => m.category === modelFilter);
 
   const handleLoadCustomUrl = (e: FormEvent) => {
     e.preventDefault();
@@ -108,6 +153,24 @@ export function SettingsDrawer({
     await onClearAllMemory();
     setConfirmClear(false);
   };
+
+  const handleCreateAlarm = async (e: FormEvent) => {
+    e.preventDefault();
+    const created = await onAddAlarm({
+      time: alarmTime,
+      label: alarmLabel.trim() || "Bangun tidur",
+      repeat: alarmRepeat,
+    });
+    if (!created) {
+      setAlarmFeedback("Pilih jam alarm yang valid (HH:MM).");
+      return;
+    }
+    setAlarmLabel("");
+    setAlarmFeedback(`Alarm ${created.time} diaktifkan.`);
+    window.setTimeout(() => setAlarmFeedback(null), 3000);
+  };
+
+  const nowDate = new Date(clockTick);
 
   return (
     <aside
@@ -253,6 +316,159 @@ export function SettingsDrawer({
 
         <hr className="border-white/8" />
 
+        {/* Alarm & Jadwal Bangun */}
+        <section aria-label="Alarm dan jadwal bangun">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <AlarmClock className="h-3.5 w-3.5 text-[#ff8fa0]" aria-hidden="true" />
+              <h3 className="text-xs font-medium text-white/75">Alarm & Jadwal Bangun</h3>
+            </div>
+            <button
+              type="button"
+              onClick={onTestAlarm}
+              className="rounded-lg border border-white/12 bg-white/5 px-2 py-1 text-[11px] font-medium text-white/80 transition-colors hover:bg-white/12 hover:text-white"
+            >
+              Uji Alarm
+            </button>
+          </div>
+          <p className="mt-1 text-xs leading-relaxed text-white/45">
+            Kamu juga bisa menyuruh Red Queen lewat obrolan, misalnya &ldquo;bangunkan aku jam 7 pagi&rdquo;. Alarm suara aktif selama tab ini tetap terbuka.
+          </p>
+
+          <form onSubmit={(e) => void handleCreateAlarm(e)} className="mt-3 space-y-2">
+            <div className="grid grid-cols-[124px_1fr] gap-2">
+              <label htmlFor="rq-alarm-time" className="sr-only">
+                Jam alarm
+              </label>
+              <input
+                id="rq-alarm-time"
+                type="time"
+                value={alarmTime}
+                onChange={(e) => setAlarmTime(e.target.value)}
+                required
+                className="h-9 rounded-lg border border-white/12 bg-[#141418] px-2.5 font-mono text-xs text-white [color-scheme:dark] focus:border-[#e12d4a] focus:outline-none"
+              />
+              <label htmlFor="rq-alarm-label" className="sr-only">
+                Label alarm
+              </label>
+              <input
+                id="rq-alarm-label"
+                type="text"
+                maxLength={80}
+                value={alarmLabel}
+                onChange={(e) => setAlarmLabel(e.target.value)}
+                placeholder="Label (mis. Bangun kerja)"
+                className="h-9 rounded-lg border border-white/12 bg-[#141418] px-3 text-xs text-white placeholder:text-white/35 focus:border-[#e12d4a] focus:outline-none"
+              />
+            </div>
+            <div className="flex items-center gap-2">
+              <label htmlFor="rq-alarm-repeat" className="sr-only">
+                Pengulangan alarm
+              </label>
+              <select
+                id="rq-alarm-repeat"
+                value={alarmRepeat}
+                onChange={(e) => setAlarmRepeat(e.target.value as AlarmRepeat)}
+                className="h-9 flex-1 rounded-lg border border-white/12 bg-[#141418] px-2.5 text-xs text-white focus:border-[#e12d4a] focus:outline-none"
+              >
+                {VALID_ALARM_REPEATS.map((rep) => (
+                  <option key={rep} value={rep}>
+                    {ALARM_REPEAT_LABELS_ID[rep]}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="submit"
+                className="h-9 shrink-0 rounded-lg bg-[#c8233c] px-3 text-xs font-medium text-white transition-colors hover:bg-[#e12d4a]"
+              >
+                Simpan Alarm
+              </button>
+            </div>
+          </form>
+
+          {alarmFeedback && (
+            <p className="mt-2 text-xs text-[#4ade80]" role="status">
+              {alarmFeedback}
+            </p>
+          )}
+
+          {notificationPermission !== "granted" && (
+            <button
+              type="button"
+              onClick={() => void onRequestNotificationPermission()}
+              className="mt-2.5 flex w-full items-center justify-center gap-2 rounded-lg border border-white/10 bg-[#111114] px-3 py-2 text-[11px] font-medium text-white/75 transition-colors hover:bg-white/10 hover:text-white"
+            >
+              <Bell className="h-3.5 w-3.5 text-[#ff8fa0]" aria-hidden="true" />
+              <span>
+                {notificationPermission === "denied"
+                  ? "Notifikasi browser diblokir (ubah di izin situs)"
+                  : "Aktifkan Notifikasi Browser"}
+              </span>
+            </button>
+          )}
+
+          {alarms.length > 0 && (
+            <div className="mt-3 space-y-1.5">
+              {alarms.map((alarm) => {
+                const nextAt = getNextAlarmDate(alarm, nowDate);
+                return (
+                  <div
+                    key={alarm.id}
+                    className={`flex items-center justify-between gap-2.5 rounded-xl border px-3 py-2.5 ${
+                      alarm.enabled
+                        ? "border-[#c8233c]/35 bg-[#130b0d]"
+                        : "border-white/8 bg-[#111114] opacity-70"
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-baseline gap-2">
+                        <span className="font-mono text-sm font-semibold tabular-nums text-white">
+                          {alarm.time}
+                        </span>
+                        <span className="truncate text-xs text-white/80">
+                          {alarm.label}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 text-[11px] text-white/45">
+                        {ALARM_REPEAT_LABELS_ID[alarm.repeat]} ·{" "}
+                        {alarm.enabled ? formatTimeUntilAlarm(nextAt, nowDate) : "Nonaktif"}
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={alarm.enabled}
+                        aria-label={`${alarm.enabled ? "Matikan" : "Aktifkan"} alarm ${alarm.time}`}
+                        onClick={() => void onToggleAlarm(alarm.id)}
+                        className={`relative h-5 w-9 rounded-full transition-colors ${
+                          alarm.enabled ? "bg-[#c8233c]" : "bg-white/20"
+                        }`}
+                      >
+                        <span
+                          className={`absolute top-0.5 h-4 w-4 rounded-full bg-white transition-transform ${
+                            alarm.enabled ? "left-4.5" : "left-0.5"
+                          }`}
+                        />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void onDeleteAlarm(alarm.id)}
+                        aria-label={`Hapus alarm ${alarm.time} ${alarm.label}`}
+                        className="flex h-7 w-7 items-center justify-center rounded-lg text-white/45 transition-colors hover:bg-white/10 hover:text-[#ff8fa0]"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        <hr className="border-white/8" />
+
         {/* Uji Ekspresi Wajah */}
         <section>
           <h3 className="text-xs font-medium text-white/70">Ekspresi Wajah</h3>
@@ -346,11 +562,36 @@ export function SettingsDrawer({
               Model Anime 3D (GitHub)
             </h3>
             <span className="font-mono text-[11px] tabular-nums text-white/45">
-              {GITHUB_VRM_MODELS.length} model
+              {filteredModels.length} model
             </span>
           </div>
+          <div
+            role="tablist"
+            aria-label="Filter kategori model 3D"
+            className="mt-2.5 flex flex-wrap gap-1 rounded-xl bg-[#141418] p-1"
+          >
+            {MODEL_FILTERS.map((filter) => {
+              const active = modelFilter === filter.id;
+              return (
+                <button
+                  key={filter.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setModelFilter(filter.id)}
+                  className={`h-7 flex-1 rounded-lg px-2 text-[11px] font-medium whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e12d4a] ${
+                    active
+                      ? "bg-[#c8233c] text-white"
+                      : "text-white/65 hover:text-white"
+                  }`}
+                >
+                  {filter.label}
+                </button>
+              );
+            })}
+          </div>
           <div className="mt-3 space-y-2">
-            {GITHUB_VRM_MODELS.map((model: VrmModelOption) => {
+            {filteredModels.map((model: VrmModelOption) => {
               const active = selectedModelUrl === model.url;
               return (
                 <button

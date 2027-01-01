@@ -1,7 +1,11 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { RefreshCw, Send, X } from "lucide-react";
+import { ExternalLink, Globe, RefreshCw, Send, X } from "lucide-react";
 import type { StoredChatTurn } from "../lib/memory";
-import type { CallStatus, TranscriptMessage } from "../hooks/useRedQueenLive";
+import type {
+  ActiveSearchState,
+  CallStatus,
+  TranscriptMessage,
+} from "../hooks/useRedQueenLive";
 
 interface TranscriptDrawerProps {
   open: boolean;
@@ -10,6 +14,7 @@ interface TranscriptDrawerProps {
   statusDetail: string | null;
   reconnecting: boolean;
   isThinking: boolean;
+  activeSearch: ActiveSearchState | null;
   transcript: TranscriptMessage[];
   savedMessages: StoredChatTurn[];
   memoryCount: number;
@@ -24,6 +29,7 @@ export function TranscriptDrawer({
   statusDetail,
   reconnecting,
   isThinking,
+  activeSearch,
   transcript,
   savedMessages,
   memoryCount,
@@ -37,7 +43,7 @@ export function TranscriptDrawer({
     if (open) {
       endRef.current?.scrollIntoView({ behavior: "smooth" });
     }
-  }, [open, transcript, isThinking]);
+  }, [open, transcript, isThinking, activeSearch]);
 
   if (!open) return null;
 
@@ -70,13 +76,15 @@ export function TranscriptDrawer({
             Percakapan
           </h2>
           <p className="mt-0.5 text-[11px] text-white/50 truncate">
-            {status === "connected"
-              ? isThinking
-                ? "Red Queen sedang merespons..."
-                : memoryCount > 0
-                  ? `Terhubung · ${memoryCount} memori aktif`
-                  : "Siap menerima suara atau pesan"
-              : statusDetail || "Menghubungkan..."}
+            {activeSearch
+              ? `Menelusuri: ${activeSearch.query}`
+              : status === "connected"
+                ? isThinking
+                  ? "Red Queen sedang merespons..."
+                  : memoryCount > 0
+                    ? `Terhubung · ${memoryCount} memori aktif`
+                    : "Siap menerima suara atau pesan"
+                : statusDetail || "Menghubungkan..."}
           </p>
         </div>
         <button
@@ -166,10 +174,40 @@ export function TranscriptDrawer({
               >
                 {msg.text}
               </div>
+              {msg.sources && msg.sources.length > 0 && (
+                <div className="mt-1.5 flex max-w-[90%] flex-wrap gap-1.5">
+                  {msg.sources.map((src) => (
+                    <a
+                      key={src.url}
+                      href={src.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex max-w-full items-center gap-1 rounded-lg border border-white/10 bg-[#141418]/90 px-2 py-1 text-[11px] text-white/70 transition-colors hover:border-[#e12d4a]/60 hover:text-white"
+                    >
+                      <Globe className="h-3 w-3 shrink-0 text-[#e12d4a]" aria-hidden="true" />
+                      <span className="truncate">{src.title || src.domain}</span>
+                      <ExternalLink className="h-2.5 w-2.5 shrink-0 opacity-60" aria-hidden="true" />
+                    </a>
+                  ))}
+                </div>
+              )}
             </div>
           ))
         )}
-        {isThinking && (
+        {activeSearch && (
+          <div className="flex flex-col items-start">
+            <span className="mb-1 text-[11px] font-medium text-white/45">
+              Browser Red Queen
+            </span>
+            <div className="flex max-w-[92%] items-center gap-2 rounded-2xl border border-[#c8233c]/35 bg-[#150c0f] px-3.5 py-2 text-xs text-white/85">
+              <Globe className="h-3.5 w-3.5 shrink-0 animate-spin text-[#e12d4a]" aria-hidden="true" />
+              <span className="truncate">
+                {activeSearch.url ? `Membaca ${activeSearch.query}` : `Menelusuri: ${activeSearch.query}`}
+              </span>
+            </div>
+          </div>
+        )}
+        {isThinking && !activeSearch && (
           <div className="flex flex-col items-start">
             <span className="mb-1 text-[11px] font-medium text-white/45">
               Red Queen

@@ -65,6 +65,18 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidWakeAlarm(data, userId) {
+      return data.keys().hasAll(['ownerId', 'time', 'label', 'repeat', 'enabled', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'time', 'label', 'repeat', 'enabled', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.time is string && data.time.matches('^([01]\\d|2[0-3]):[0-5]\\d$')
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 80
+        && data.repeat in ['once', 'daily', 'weekdays', 'weekends']
+        && data.enabled is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     match /users/{userId} {
       allow get: if isValidId(userId) && isOwner(userId);
       allow list: if false;
@@ -130,6 +142,31 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly(['fact', 'category']);
 
         allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(memoryId);
+      }
+
+      // Subcollection: owner-scoped wake-up alarms scheduled for Red Queen.
+      match /alarms/{alarmId} {
+        allow get: if isValidId(userId) && isValidId(alarmId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(alarmId)
+          && isValidWakeAlarm(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(alarmId)
+          && isValidWakeAlarm(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['time', 'label', 'repeat', 'enabled', 'updatedAt']);
+
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(alarmId);
       }
     }
   }

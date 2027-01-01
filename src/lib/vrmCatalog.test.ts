@@ -8,14 +8,20 @@ import {
   toJsDelivrMirror,
 } from "./vrmCatalog";
 
-test("catalog includes 18 unique verified GitHub anime VRM models with red-theme options", () => {
-  assert.equal(GITHUB_VRM_MODELS.length, 18);
+test("catalog includes 30 unique verified GitHub anime, Genshin Impact, and Chibi VRM models", () => {
+  assert.equal(GITHUB_VRM_MODELS.length, 30);
   const ids = new Set(GITHUB_VRM_MODELS.map((m) => m.id));
   const urls = new Set(GITHUB_VRM_MODELS.map((m) => m.url));
   assert.equal(ids.size, GITHUB_VRM_MODELS.length);
   assert.equal(urls.size, GITHUB_VRM_MODELS.length);
   assert.ok(GITHUB_VRM_MODELS.some((m) => m.id === "akane-red-queen"));
   assert.ok(GITHUB_VRM_MODELS.some((m) => m.id === "singer-copper"));
+
+  const genshinModels = GITHUB_VRM_MODELS.filter((m) => m.category === "genshin");
+  const chibiModels = GITHUB_VRM_MODELS.filter((m) => m.category === "chibi");
+  assert.equal(genshinModels.length, 4);
+  assert.equal(chibiModels.length, 6);
+
   assert.ok(GITHUB_VRM_MODELS.every((m) => m.license.length > 0));
   assert.ok(GITHUB_VRM_MODELS.every((m) => normalizeGithubVrmUrl(m.url) === m.url));
 });

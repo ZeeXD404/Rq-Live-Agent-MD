@@ -19,6 +19,7 @@ export type CameraPreset = "closeup" | "portrait" | "full";
 interface VrmStageProps {
   modelUrl: string;
   modelName: string;
+  isChibiHint?: boolean;
   cameraPreset: CameraPreset;
   sampleAudioFrame: (dt: number) => AudioMotionFrame;
   getEmotionTarget: () => { emotion: Emotion; intensity: number };
@@ -34,6 +35,7 @@ interface CachedVrmBones {
   hips: THREE.Object3D | null;
   spine: THREE.Object3D | null;
   chest: THREE.Object3D | null;
+  upperChest: THREE.Object3D | null;
   neck: THREE.Object3D | null;
   head: THREE.Object3D | null;
   leftShoulder: THREE.Object3D | null;
@@ -44,6 +46,135 @@ interface CachedVrmBones {
   rightLowerArm: THREE.Object3D | null;
   leftHand: THREE.Object3D | null;
   rightHand: THREE.Object3D | null;
+  leftUpperLeg: THREE.Object3D | null;
+  rightUpperLeg: THREE.Object3D | null;
+  leftLowerLeg: THREE.Object3D | null;
+  rightLowerLeg: THREE.Object3D | null;
+}
+
+type ExprWeightKey =
+  | "aa"
+  | "ih"
+  | "ou"
+  | "ee"
+  | "oh"
+  | "blink"
+  | "happy"
+  | "sad"
+  | "angry"
+  | "surprised"
+  | "relaxed";
+
+interface MmdMorphBinding {
+  influences: number[];
+  index: number;
+  weight: number;
+}
+
+type MmdMorphCache = Record<ExprWeightKey, MmdMorphBinding[]>;
+
+const MMD_EXPRESSION_TARGETS: Record<ExprWeightKey, Array<[string, number]>> = {
+  aa: [
+    ["あ", 1.0],
+    ["あ.001", 1.0],
+    ["あ.002", 1.0],
+    ["あ２", 0.85],
+    ["ah", 1.0],
+  ],
+  ih: [
+    ["い", 1.0],
+    ["い１", 0.85],
+    ["ih", 1.0],
+  ],
+  ou: [
+    ["う", 1.0],
+    ["ん", 0.85],
+    ["口横狭め", 0.75],
+    ["uu", 1.0],
+  ],
+  ee: [
+    ["え", 1.0],
+    ["ee", 1.0],
+  ],
+  oh: [
+    ["お", 1.0],
+    ["ワ", 0.9],
+    ["oh", 1.0],
+  ],
+  blink: [
+    ["まばたき", 1.0],
+    ["ウィンク", 1.0],
+    ["ウィンク右", 1.0],
+    ["blink_left", 1.0],
+    ["blink_right", 1.0],
+  ],
+  happy: [
+    ["にこり", 1.0],
+    ["にこり左", 1.0],
+    ["にこり右", 1.0],
+    ["にやり", 0.75],
+  ],
+  sad: [
+    ["悲しむ", 0.9],
+    ["困る", 0.9],
+    ["困る左", 0.85],
+    ["困る右", 0.85],
+  ],
+  angry: [
+    ["怒り目", 0.95],
+    ["怒り", 0.9],
+    ["怒り左", 0.9],
+    ["怒り右", 0.9],
+  ],
+  surprised: [["びっくり", 1.0]],
+  relaxed: [
+    ["なごみ", 0.95],
+    ["なごみ左", 0.95],
+    ["なごみ右", 0.95],
+  ],
+};
+
+function buildMmdMorphCache(vrm: VRM): MmdMorphCache | null {
+  const em = vrm.expressionManager;
+  const hasNativeMouth = Boolean(em?.getExpression("aa") || em?.getExpression("oh"));
+  const hasNativeBlink = Boolean(em?.getExpression("blink") || em?.getExpression("blinkLeft"));
+  if (hasNativeMouth && hasNativeBlink) return null;
+
+  const cache: MmdMorphCache = {
+    aa: [],
+    ih: [],
+    ou: [],
+    ee: [],
+    oh: [],
+    blink: [],
+    happy: [],
+    sad: [],
+    angry: [],
+    surprised: [],
+    relaxed: [],
+  };
+
+  let totalMatched = 0;
+  vrm.scene.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh || !mesh.morphTargetDictionary || !mesh.morphTargetInfluences) return;
+    const dict = mesh.morphTargetDictionary;
+    const influences = mesh.morphTargetInfluences;
+
+    for (const [rawName, index] of Object.entries(dict)) {
+      const normalizedName = rawName.replace(/^\d+\./, "");
+      for (const exprKey of Object.keys(MMD_EXPRESSION_TARGETS) as ExprWeightKey[]) {
+        for (const [candidateName, weight] of MMD_EXPRESSION_TARGETS[exprKey]) {
+          if (normalizedName === candidateName) {
+            cache[exprKey].push({ influences, index, weight });
+            totalMatched++;
+          }
+        }
+      }
+    }
+  });
+
+  return totalMatched > 0 ? cache : null;
 }
 
 const _camPosTarget = new THREE.Vector3();
@@ -138,6 +269,7 @@ function cacheVrmBones(vrm: VRM): CachedVrmBones {
     hips: h?.getNormalizedBoneNode("hips") ?? null,
     spine: h?.getNormalizedBoneNode("spine") ?? null,
     chest: h?.getNormalizedBoneNode("chest") ?? null,
+    upperChest: h?.getNormalizedBoneNode("upperChest") ?? null,
     neck: h?.getNormalizedBoneNode("neck") ?? null,
     head: h?.getNormalizedBoneNode("head") ?? null,
     leftShoulder: h?.getNormalizedBoneNode("leftShoulder") ?? null,
@@ -148,23 +280,30 @@ function cacheVrmBones(vrm: VRM): CachedVrmBones {
     rightLowerArm: h?.getNormalizedBoneNode("rightLowerArm") ?? null,
     leftHand: h?.getNormalizedBoneNode("leftHand") ?? null,
     rightHand: h?.getNormalizedBoneNode("rightHand") ?? null,
+    leftUpperLeg: h?.getNormalizedBoneNode("leftUpperLeg") ?? null,
+    rightUpperLeg: h?.getNormalizedBoneNode("rightUpperLeg") ?? null,
+    leftLowerLeg: h?.getNormalizedBoneNode("leftLowerLeg") ?? null,
+    rightLowerLeg: h?.getNormalizedBoneNode("rightLowerLeg") ?? null,
   };
 }
 
-function setVrmNaturalRestPose(bones: CachedVrmBones): void {
-  // In normalized VRM space (+Z forward), left arm extends along +X so +Z rotation lowers it,
-  // and right arm extends along -X so -Z rotation lowers it.
-  if (bones.leftUpperArm) bones.leftUpperArm.rotation.set(0.06, 0.05, 1.24);
-  if (bones.rightUpperArm) bones.rightUpperArm.rotation.set(0.06, -0.05, -1.24);
-  if (bones.leftLowerArm) bones.leftLowerArm.rotation.set(0.04, 0.18, 0.12);
-  if (bones.rightLowerArm) bones.rightLowerArm.rotation.set(0.04, -0.18, -0.12);
-  if (bones.leftHand) bones.leftHand.rotation.set(0, 0, 0.06);
-  if (bones.rightHand) bones.rightHand.rotation.set(0, 0, -0.06);
+function setVrmNaturalRestPose(bones: CachedVrmBones, rotSignXZ: number, isChibi: boolean): void {
+  // Normalized VRM 0.x faces -Z (left arm = -X, +Z lowers it).
+  // Normalized VRM 1.0 faces +Z (left arm = +X, -Z lowers it; rotSignXZ = -1).
+  const armDownZ = isChibi ? 1.06 : 1.22;
+  const elbowInY = isChibi ? 0.24 : 0.18;
+  if (bones.leftUpperArm) bones.leftUpperArm.rotation.set(0.06 * rotSignXZ, 0.05, armDownZ * rotSignXZ);
+  if (bones.rightUpperArm) bones.rightUpperArm.rotation.set(0.06 * rotSignXZ, -0.05, -armDownZ * rotSignXZ);
+  if (bones.leftLowerArm) bones.leftLowerArm.rotation.set(0.04 * rotSignXZ, elbowInY, 0.12 * rotSignXZ);
+  if (bones.rightLowerArm) bones.rightLowerArm.rotation.set(0.04 * rotSignXZ, -elbowInY, -0.12 * rotSignXZ);
+  if (bones.leftHand) bones.leftHand.rotation.set(0, 0, 0.06 * rotSignXZ);
+  if (bones.rightHand) bones.rightHand.rotation.set(0, 0, -0.06 * rotSignXZ);
 }
 
 export function VrmStage({
   modelUrl,
   modelName,
+  isChibiHint,
   cameraPreset,
   sampleAudioFrame,
   getEmotionTarget,
@@ -177,7 +316,10 @@ export function VrmStage({
   const getEmotionTargetRef = useRef(getEmotionTarget);
   const onLoadStateChangeRef = useRef(onLoadStateChange);
   const cameraPresetRef = useRef<CameraPreset>(cameraPreset);
+  const isChibiHintRef = useRef<boolean>(Boolean(isChibiHint));
   const loadModelFnRef = useRef<((url: string) => void) | null>(null);
+
+  isChibiHintRef.current = Boolean(isChibiHint);
 
   useEffect(() => {
     sampleAudioFrameRef.current = sampleAudioFrame;
@@ -348,6 +490,8 @@ export function VrmStage({
     // Runtime VRM state.
     let currentVrm: VRM | null = null;
     let cachedBones: CachedVrmBones | null = null;
+    let mmdMorphCache: MmdMorphCache | null = null;
+    let rotSignXZ = 1; // +1 for VRM 0.x normalized axes, -1 for VRM 1.0 normalized axes
     let loadTicket = 0;
     let headRestY = 1.38;
     let modelHeight = 1.56;
@@ -365,9 +509,12 @@ export function VrmStage({
     const emotionTintTarget = new THREE.Color("#3b0c18");
     let camInitialized = false;
     let lastGestureId = -1;
+    let lastBodyControlId = -1;
     let lastDomEmotion = "";
     let lastDomMotion = "";
     let lastDomSpeaking = "";
+    let lastDomPosture = "";
+    let lastDomGaze = "";
     let frameCounter = 0;
 
     const loader = new GLTFLoader();
@@ -379,6 +526,7 @@ export function VrmStage({
         VRMUtils.deepDispose(currentVrm.scene);
         currentVrm = null;
         cachedBones = null;
+        mmdMorphCache = null;
       }
     };
 
@@ -386,13 +534,13 @@ export function VrmStage({
       vrm.scene.updateMatrixWorld(true);
       _box.setFromObject(vrm.scene);
       _box.getSize(_size);
-      modelHeight = Math.max(0.8, _size.y);
+      modelHeight = Math.max(0.4, _size.y);
 
       if (bones.head) {
         bones.head.getWorldPosition(_headWorldPos);
         headRestY = _headWorldPos.y;
       } else {
-        headRestY = modelHeight * 0.86;
+        headRestY = modelHeight * 0.84;
       }
 
       const minY = _box.min.y;
@@ -402,6 +550,17 @@ export function VrmStage({
       }
 
       hipsRestY = bones.hips ? bones.hips.position.y : 0;
+
+      const headRatio = Math.max(0, (modelHeight - headRestY) / modelHeight);
+      const isChibi = isChibiHintRef.current || modelHeight < 1.15 || headRatio > 0.23;
+      const heightScale = THREE.MathUtils.clamp(modelHeight / 1.52, 0.4, 1.35);
+
+      const footScale = THREE.MathUtils.clamp(heightScale, 0.48, 1.25);
+      ringMesh.scale.setScalar(footScale);
+      outerRingMesh.scale.setScalar(footScale);
+      contactShadow.scale.setScalar(footScale);
+
+      return { isChibi, heightScale };
     };
 
     const loadVrmFromCandidates = async (candidates: string[], ticket: number) => {
@@ -458,12 +617,18 @@ export function VrmStage({
 
           disposeCurrentVrm();
           currentVrm = vrm;
+          rotSignXZ = vrm.meta?.metaVersion === "1" ? -1 : 1;
           cachedBones = cacheVrmBones(vrm);
+          mmdMorphCache = buildMmdMorphCache(vrm);
           vrm.scene.position.set(0, 0, 0);
           scene.add(vrm.scene);
 
-          setVrmNaturalRestPose(cachedBones);
-          computeModelMetrics(vrm, cachedBones);
+          // Apply approximate resting pose first so bounding-box height reflects natural posture, then calibrate exact proportions.
+          setVrmNaturalRestPose(cachedBones, rotSignXZ, isChibiHintRef.current);
+          const profile = computeModelMetrics(vrm, cachedBones);
+          setVrmNaturalRestPose(cachedBones, rotSignXZ, profile.isChibi);
+          motionEngine.resetPose(profile);
+          vrm.humanoid?.update();
           vrm.springBoneManager?.reset();
 
           if (vrm.lookAt) {
@@ -609,12 +774,27 @@ export function VrmStage({
       frameCounter++;
 
       const audioFrame = sampleAudioFrameRef.current(dt);
-      const { visemes, energy, speaking, centroid, syllableAccent, micLevel, isThinking, pendingGesture } = audioFrame;
+      const {
+        visemes,
+        energy,
+        speaking,
+        centroid,
+        syllableAccent,
+        micLevel,
+        isThinking,
+        pendingGesture,
+        pendingBodyControl,
+      } = audioFrame;
       const { emotion, intensity } = getEmotionTargetRef.current();
 
       if (pendingGesture && pendingGesture.id !== lastGestureId) {
         lastGestureId = pendingGesture.id;
         motionEngine.triggerGesture(pendingGesture.type, elapsed, pendingGesture.type === "wave" ? 2.8 : 2.2);
+      }
+
+      if (pendingBodyControl && pendingBodyControl.id !== lastBodyControlId) {
+        lastBodyControlId = pendingBodyControl.id;
+        motionEngine.setBodyDirective(pendingBodyControl.directive, elapsed);
       }
 
       const conversationalState: ConversationalState = speaking
@@ -740,6 +920,29 @@ export function VrmStage({
           em.setValue("oh", exprWeights.oh);
         }
 
+        if (mmdMorphCache) {
+          const exprEntries: Array<[ExprWeightKey, number]> = [
+            ["happy", exprWeights.happy],
+            ["sad", exprWeights.sad],
+            ["angry", exprWeights.angry],
+            ["surprised", exprWeights.surprised],
+            ["relaxed", exprWeights.relaxed],
+            ["blink", exprWeights.blink],
+            ["aa", exprWeights.aa],
+            ["ih", exprWeights.ih],
+            ["ou", exprWeights.ou],
+            ["ee", exprWeights.ee],
+            ["oh", exprWeights.oh],
+          ];
+          for (const [key, val] of exprEntries) {
+            const bindings = mmdMorphCache[key];
+            for (let i = 0; i < bindings.length; i++) {
+              const bnd = bindings[i];
+              bnd.influences[bnd.index] = Math.min(1, val * bnd.weight);
+            }
+          }
+        }
+
         const pose = motionEngine.step({
           elapsed,
           dt,
@@ -754,39 +957,117 @@ export function VrmStage({
           pointerY,
         });
 
+        const explicitGaze = pose.activeGaze !== "camera";
         lookAtTarget.position.x = THREE.MathUtils.damp(
           lookAtTarget.position.x,
-          pointerX * 0.5 + pose.eyeSaccadeX,
+          explicitGaze ? pose.eyeSaccadeX * 1.45 : pointerX * 0.5 + pose.eyeSaccadeX,
           10,
           dt,
         );
         lookAtTarget.position.y = THREE.MathUtils.damp(
           lookAtTarget.position.y,
-          headRestY + pointerY * 0.28 + pose.eyeSaccadeY,
+          headRestY + (explicitGaze ? pose.eyeSaccadeY * 1.3 : pointerY * 0.28 + pose.eyeSaccadeY),
           10,
           dt,
         );
 
         const b = cachedBones;
+        const sXZ = rotSignXZ;
         if (b.hips) {
-          b.hips.position.x = pose.hipsShiftX;
+          b.hips.position.x = pose.hipsShiftX * sXZ;
           b.hips.position.y = hipsRestY + pose.hipsShiftY;
-          b.hips.rotation.set(0, pose.hipsRotY, pose.hipsRotZ);
+          b.hips.rotation.set(0, pose.hipsRotY, pose.hipsRotZ * sXZ);
         }
-        if (b.spine) b.spine.rotation.set(pose.spine.x, pose.spine.y, pose.spine.z);
-        if (b.chest) b.chest.rotation.set(pose.chest.x, pose.chest.y, pose.chest.z);
-        if (b.neck) b.neck.rotation.set(pose.neck.x, pose.neck.y, pose.neck.z);
-        if (b.head) b.head.rotation.set(pose.head.x, pose.head.y, pose.head.z);
-        if (b.leftShoulder) b.leftShoulder.rotation.z = pose.leftShoulderZ;
-        if (b.rightShoulder) b.rightShoulder.rotation.z = pose.rightShoulderZ;
-        if (b.leftUpperArm) b.leftUpperArm.rotation.set(pose.leftUpperArm.x, pose.leftUpperArm.y, pose.leftUpperArm.z);
-        if (b.rightUpperArm) b.rightUpperArm.rotation.set(pose.rightUpperArm.x, pose.rightUpperArm.y, pose.rightUpperArm.z);
-        if (b.leftLowerArm) b.leftLowerArm.rotation.set(pose.leftLowerArm.x, pose.leftLowerArm.y, pose.leftLowerArm.z);
-        if (b.rightLowerArm) b.rightLowerArm.rotation.set(pose.rightLowerArm.x, pose.rightLowerArm.y, pose.rightLowerArm.z);
-        if (b.leftHand) b.leftHand.rotation.set(pose.leftHand.x, pose.leftHand.y, pose.leftHand.z);
-        if (b.rightHand) b.rightHand.rotation.set(pose.rightHand.x, pose.rightHand.y, pose.rightHand.z);
 
-        currentVrm.update(dt);
+        // Fold missing chest into spine smoothly (e.g. Furina omits chest bone), or distribute into upperChest when present.
+        if (b.spine) {
+          const chestFold = b.chest ? 0 : 0.72;
+          b.spine.rotation.set(
+            (pose.spine.x + pose.chest.x * chestFold) * sXZ,
+            pose.spine.y + pose.chest.y * chestFold,
+            (pose.spine.z + pose.chest.z * chestFold) * sXZ,
+          );
+        }
+        if (b.chest) {
+          const chestShare = b.upperChest ? 0.65 : 1.0;
+          b.chest.rotation.set(
+            pose.chest.x * chestShare * sXZ,
+            pose.chest.y * chestShare,
+            pose.chest.z * chestShare * sXZ,
+          );
+        }
+        if (b.upperChest) {
+          b.upperChest.rotation.set(
+            pose.chest.x * 0.35 * sXZ,
+            pose.chest.y * 0.35,
+            pose.chest.z * 0.35 * sXZ,
+          );
+        }
+
+        if (b.neck) {
+          b.neck.rotation.set(pose.neck.x * sXZ, pose.neck.y, pose.neck.z * sXZ);
+        }
+        if (b.head) {
+          const neckFold = b.neck ? 0 : 0.75;
+          b.head.rotation.set(
+            (pose.head.x + pose.neck.x * neckFold) * sXZ,
+            pose.head.y + pose.neck.y * neckFold,
+            (pose.head.z + pose.neck.z * neckFold) * sXZ,
+          );
+        }
+
+        if (b.leftShoulder) b.leftShoulder.rotation.z = pose.leftShoulderZ * sXZ;
+        if (b.rightShoulder) b.rightShoulder.rotation.z = pose.rightShoulderZ * sXZ;
+
+        const leftShFold = b.leftShoulder ? 0 : pose.leftShoulderZ * 0.5;
+        const rightShFold = b.rightShoulder ? 0 : pose.rightShoulderZ * 0.5;
+
+        if (b.leftUpperArm) {
+          b.leftUpperArm.rotation.set(
+            pose.leftUpperArm.x * sXZ,
+            pose.leftUpperArm.y,
+            (pose.leftUpperArm.z + leftShFold) * sXZ,
+          );
+        }
+        if (b.rightUpperArm) {
+          b.rightUpperArm.rotation.set(
+            pose.rightUpperArm.x * sXZ,
+            pose.rightUpperArm.y,
+            (pose.rightUpperArm.z + rightShFold) * sXZ,
+          );
+        }
+        if (b.leftLowerArm) {
+          b.leftLowerArm.rotation.set(pose.leftLowerArm.x * sXZ, pose.leftLowerArm.y, pose.leftLowerArm.z * sXZ);
+        }
+        if (b.rightLowerArm) {
+          b.rightLowerArm.rotation.set(pose.rightLowerArm.x * sXZ, pose.rightLowerArm.y, pose.rightLowerArm.z * sXZ);
+        }
+        if (b.leftHand) {
+          b.leftHand.rotation.set(pose.leftHand.x * sXZ, pose.leftHand.y, pose.leftHand.z * sXZ);
+        }
+        if (b.rightHand) {
+          b.rightHand.rotation.set(pose.rightHand.x * sXZ, pose.rightHand.y, pose.rightHand.z * sXZ);
+        }
+
+        if (b.leftUpperLeg) {
+          b.leftUpperLeg.rotation.set(pose.leftUpperLeg.x * sXZ, pose.leftUpperLeg.y, pose.leftUpperLeg.z * sXZ);
+        }
+        if (b.rightUpperLeg) {
+          b.rightUpperLeg.rotation.set(pose.rightUpperLeg.x * sXZ, pose.rightUpperLeg.y, pose.rightUpperLeg.z * sXZ);
+        }
+        if (b.leftLowerLeg) {
+          b.leftLowerLeg.rotation.set(pose.leftLowerLeg.x * sXZ, 0, 0);
+        }
+        if (b.rightLowerLeg) {
+          b.rightLowerLeg.rotation.set(pose.rightLowerLeg.x * sXZ, 0, 0);
+        }
+
+        // Sub-step VRM update cleanly on slow frames so spring bones (long hair, capes, skirts) stay fluid.
+        const subSteps = dt > 0.032 ? 2 : 1;
+        const stepDt = dt / subSteps;
+        for (let stepIdx = 0; stepIdx < subSteps; stepIdx++) {
+          currentVrm.update(stepDt);
+        }
 
         // Mutate DOM attributes strictly on value change (zero per-frame style thrashing).
         if (emotion !== lastDomEmotion) {
@@ -801,6 +1082,14 @@ export function VrmStage({
         if (speakingAttr !== lastDomSpeaking) {
           lastDomSpeaking = speakingAttr;
           renderer.domElement.setAttribute("data-speaking", speakingAttr);
+        }
+        if (pose.activePosture !== lastDomPosture) {
+          lastDomPosture = pose.activePosture;
+          renderer.domElement.setAttribute("data-posture", pose.activePosture);
+        }
+        if (pose.activeGaze !== lastDomGaze) {
+          lastDomGaze = pose.activeGaze;
+          renderer.domElement.setAttribute("data-gaze", pose.activeGaze);
         }
       }
 

@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { RefreshCw, Volume2 } from "lucide-react";
+import { AlarmClock, Globe, RefreshCw, Volume2 } from "lucide-react";
 import { CallControls } from "./components/CallControls";
 import { SettingsDrawer } from "./components/SettingsDrawer";
 import { TranscriptDrawer } from "./components/TranscriptDrawer";
 import { VrmStage, type CameraPreset } from "./components/VrmStage";
+import { WakeAlarmOverlay } from "./components/WakeAlarmOverlay";
+import { useAlarmStore } from "./hooks/useAlarmStore";
 import { useMemoryStore } from "./hooks/useMemoryStore";
-import { useRedQueenLive } from "./hooks/useRedQueenLive";
+import { useRedQueenLive, type AlarmCommand } from "./hooks/useRedQueenLive";
+import type { AlarmItem } from "./lib/alarms";
 import { EMOTION_LABELS_ID } from "./lib/expressions";
-import { DEFAULT_VRM_MODEL } from "./lib/vrmCatalog";
+import { DEFAULT_VRM_MODEL, GITHUB_VRM_MODELS } from "./lib/vrmCatalog";
 
 function formatCallTimer(totalSec: number): string {
   const mins = Math.floor(totalSec / 60);
@@ -23,11 +26,70 @@ export default function App() {
   const [dockHidden, setDockHidden] = useState(false);
 
   const memory = useMemoryStore("Kore", selectedModelUrl);
+  const wakeUpFnRef = useRef<((alarm: AlarmItem) => void) | null>(null);
+
+  const alarmStore = useAlarmStore({
+    user: memory.user,
+    onAlarmTrigger: useCallback((alarm: AlarmItem) => {
+      wakeUpFnRef.current?.(alarm);
+    }, []),
+  });
+
+  const handleAlarmCommand = useCallback(
+    async (cmd: AlarmCommand): Promise<Record<string, unknown>> => {
+      if (cmd.action === "set") {
+        const created = await alarmStore.addAlarm({
+          time: cmd.time,
+          label: cmd.label,
+          repeat: cmd.repeat,
+        });
+        if (!created) {
+          return { ok: false, error: "Jam alarm tidak valid." };
+        }
+        return {
+          ok: true,
+          alarm: {
+            id: created.id,
+            time: created.time,
+            label: created.label,
+            repeat: created.repeat,
+          },
+        };
+      }
+      if (cmd.action === "list") {
+        return {
+          ok: true,
+          alarms: alarmStore.alarms.map((a) => ({
+            id: a.id,
+            time: a.time,
+            label: a.label,
+            repeat: a.repeat,
+            enabled: a.enabled,
+          })),
+        };
+      }
+      if (cmd.action === "delete") {
+        const deleted = await alarmStore.deleteAlarm(cmd.target);
+        return deleted
+          ? { ok: true, target: cmd.target }
+          : { ok: false, error: `Alarm "${cmd.target}" tidak ditemukan.` };
+      }
+      return { ok: false, error: "Aksi alarm tidak dikenali." };
+    },
+    [alarmStore],
+  );
 
   const live = useRedQueenLive({
     getMemoryContextPrompt: memory.getMemoryContextPrompt,
+    getAlarmContextPrompt: alarmStore.getAlarmContextSummary,
     onRecordTurn: memory.recordTurn,
+    onCameraFramingChange: setCameraPreset,
+    onAlarmCommand: handleAlarmCommand,
   });
+
+  useEffect(() => {
+    wakeUpFnRef.current = live.sendWakeUpPrompt;
+  }, [live.sendWakeUpPrompt]);
 
   const [vrmLoad, setVrmLoad] = useState<{
     loading: boolean;
@@ -107,13 +169,15 @@ export default function App() {
 
   const statusText =
     live.status === "connected"
-      ? live.speaking
-        ? "Sedang berbicara"
-        : live.isThinking
-          ? "Berpikir..."
-          : live.micLevel > 0.12
-            ? "Mendengarkan"
-            : "Tersambung"
+      ? live.activeSearch
+        ? "Menelusuri web..."
+        : live.speaking
+          ? "Sedang berbicara"
+          : live.isThinking
+            ? "Berpikir..."
+            : live.micLevel > 0.12
+              ? "Mendengarkan"
+              : "Tersambung"
       : live.status === "connecting"
         ? live.reconnecting
           ? "Menyambung ulang..."
@@ -135,6 +199,9 @@ export default function App() {
       <VrmStage
         modelUrl={selectedModelUrl}
         modelName={selectedModelName}
+        isChibiHint={
+          GITHUB_VRM_MODELS.find((m) => m.url === selectedModelUrl)?.category === "chibi"
+        }
         cameraPreset={cameraPreset}
         sampleAudioFrame={live.sampleAudioFrame}
         getEmotionTarget={live.getEmotionTarget}
@@ -162,6 +229,18 @@ export default function App() {
         </div>
 
         <div className="pointer-events-auto flex items-center gap-3 text-xs text-white/75 shrink-0">
+          {alarmStore.nextAlarm && (
+            <button
+              type="button"
+              onClick={() => setActiveDrawer("settings")}
+              data-testid="header-next-alarm"
+              className="flex items-center gap-1.5 rounded-lg border border-[#c8233c]/40 bg-[#160a0d]/85 px-2.5 py-1 font-mono text-[11px] tabular-nums text-[#ffb3bf] transition-colors hover:bg-[#c8233c]/25"
+              title={`Alarm berikutnya: ${alarmStore.nextAlarm.alarm.label}`}
+            >
+              <AlarmClock className="h-3 w-3" aria-hidden="true" />
+              <span>{alarmStore.nextAlarm.alarm.time}</span>
+            </button>
+          )}
           {live.status === "connected" && (
             <span className="font-mono tabular-nums" aria-label="Durasi panggilan">
               {formatCallTimer(live.callDurationSec)}
@@ -253,8 +332,22 @@ export default function App() {
         </div>
       )}
 
+      {/* Subtle live browser lookup indicator when drawer is closed */}
+      {live.activeSearch && activeDrawer === "none" && !dockHidden && (
+        <div className="pointer-events-none fixed inset-x-0 bottom-[190px] z-20 flex justify-center px-4">
+          <div className="flex max-w-md items-center gap-2 rounded-xl border border-[#c8233c]/40 bg-[#120b0d]/92 px-3.5 py-2 text-xs text-white/90 shadow-lg">
+            <Globe className="h-3.5 w-3.5 shrink-0 animate-spin text-[#e12d4a]" aria-hidden="true" />
+            <span className="truncate">
+              {live.activeSearch.url
+                ? `Membaca ${live.activeSearch.query}`
+                : `Menelusuri: ${live.activeSearch.query}`}
+            </span>
+          </div>
+        </div>
+      )}
+
       {/* Live spoken caption bar over pure black scrim */}
-      {live.liveCaption && activeDrawer === "none" && !dockHidden && (
+      {live.liveCaption && activeDrawer === "none" && !dockHidden && !alarmStore.ringingAlarm && (
         <div className="pointer-events-none fixed inset-x-0 bottom-[132px] z-20 flex justify-center px-4">
           <div className="max-w-xl rounded-xl border border-white/10 bg-black/88 px-4 py-2.5 text-center text-sm leading-relaxed text-white/95 shadow-xl">
             {live.liveCaption}
@@ -270,6 +363,7 @@ export default function App() {
         statusDetail={live.statusDetail}
         reconnecting={live.reconnecting}
         isThinking={live.isThinking}
+        activeSearch={live.activeSearch}
         transcript={live.transcript}
         savedMessages={memory.savedMessages}
         memoryCount={memory.facts.length}
@@ -301,6 +395,22 @@ export default function App() {
         onAddMemoryFact={memory.addMemoryFact}
         onDeleteMemoryFact={memory.deleteMemoryFact}
         onClearAllMemory={memory.clearAllMemory}
+        alarms={alarmStore.alarms}
+        clockTick={alarmStore.clockTick}
+        notificationPermission={alarmStore.notificationPermission}
+        onAddAlarm={alarmStore.addAlarm}
+        onToggleAlarm={alarmStore.toggleAlarm}
+        onDeleteAlarm={alarmStore.deleteAlarm}
+        onTestAlarm={alarmStore.testAlarm}
+        onRequestNotificationPermission={alarmStore.requestNotificationPermission}
+      />
+
+      {/* High-contrast Wake-Up Alarm Overlay */}
+      <WakeAlarmOverlay
+        alarm={alarmStore.ringingAlarm}
+        liveCaption={live.liveCaption}
+        onSnooze={() => alarmStore.snoozeAlarm(5)}
+        onDismiss={alarmStore.dismissAlarm}
       />
 
       {/* Sleek Collapsible Bottom Call Control Dock */}
