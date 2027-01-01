@@ -1,5 +1,6 @@
 package com.redqueen.live
 
+import com.redqueen.live.R
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.pm.PackageManager
