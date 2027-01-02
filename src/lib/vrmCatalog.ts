@@ -353,10 +353,9 @@ export const GITHUB_VRM_MODELS: readonly VrmModelOption[] = [
   },
 ] as const;
 
-// Default to Singer (Japanese anime girl with copper-red hair, fast 7.9 MB load) so Red Queen
-// opens quickly with red-toned hair! Users can also pick Akane (crimson eyes, red/black CC0) right at the top.
+// Default to Klee (Genshin Impact) as requested by The Creator (8.4 MB fast load, crimson outfit).
 export const DEFAULT_VRM_MODEL =
-  GITHUB_VRM_MODELS.find((m) => m.id === "singer-copper") ?? GITHUB_VRM_MODELS[0];
+  GITHUB_VRM_MODELS.find((m) => m.id === "genshin-klee") ?? GITHUB_VRM_MODELS[0];
 
 function isBlockedHost(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");

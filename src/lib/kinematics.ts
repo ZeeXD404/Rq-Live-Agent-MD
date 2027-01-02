@@ -268,6 +268,7 @@ export interface MotionInput {
   userMicLevel: number;    // 0..1 user's live speaking loudness
   pointerX: number;        // -1..1
   pointerY: number;        // -1..1
+  isSearching?: boolean;   // true while browsing the web / inspecting left holographic panel
 }
 
 export interface ActiveGesture {
@@ -593,6 +594,7 @@ export class BodyMotionEngine {
       userMicLevel,
       pointerX,
       pointerY,
+      isSearching = false,
     } = input;
 
     const hScale = this.profile.heightScale;
@@ -833,9 +835,20 @@ export class BodyMotionEngine {
     // Conversational state posture offsets.
     const isListening = conversationalState === "listening";
     const isThinking = conversationalState === "thinking";
-    const stateLeanX = isListening ? 0.045 : isThinking ? -0.025 : this.gestureEnergy * 0.022;
-    const stateTiltZ = isListening ? 0.065 : isThinking ? -0.075 : 0;
-    const stateYawY = isThinking ? 0.12 : 0;
+    const searchLeanX = isSearching ? 0.035 : 0;
+    const searchYawY = isSearching ? -0.24 : 0; // Turn toward screen-left holographic system HUD
+    const searchTiltZ = isSearching ? 0.055 : 0;
+    const searchScanSweep = isSearching ? Math.sin(t * 2.15) * 0.14 : 0;
+    const searchScanY = isSearching ? Math.cos(t * 1.1) * 0.06 : 0;
+
+    if (isSearching) {
+      gazeTargetX = -0.58 + searchScanSweep;
+      gazeTargetY = -0.06 + searchScanY;
+    }
+
+    const stateLeanX = isListening ? 0.045 : isThinking ? -0.025 : isSearching ? searchLeanX : this.gestureEnergy * 0.022;
+    const stateTiltZ = isListening ? 0.065 : isSearching ? searchTiltZ : isThinking ? -0.075 : 0;
+    const stateYawY = isSearching ? searchYawY : isThinking ? 0.12 : 0;
 
     // Head prosody accent driven by REAL voice syllable emphasis!
     const speakNod = this.gestureEnergy * (Math.sin(t * 4.4) * 0.028 + syllableAccent * 0.065) * headDamp;
@@ -956,12 +969,29 @@ export class BodyMotionEngine {
     }
 
     // Subtle thoughtful pose while thinking (one hand gracefully lifted out & angled up near chest/chin).
-    if (isThinking) {
+    if (isThinking && !isSearching) {
       rUAXT -= isChibi ? 0.46 : 0.52;
       rUAZT += isChibi ? 0.34 : 0.28;
       rLAYT -= isChibi ? 0.58 : 0.72;
       rLAXT -= isChibi ? 0.28 : 0.34;
       rHZT -= 0.14;
+    }
+
+    // Active web-search holographic panel inspection pose:
+    // Character angles slightly left and raises right hand toward the floating left-side search HUD,
+    // making gentle scanning/scrolling wrist motions while eyes track the readout.
+    if (isSearching) {
+      const scanWave = Math.sin(t * 2.8) * 0.08;
+      const tapWave = Math.sin(t * 4.2) * 0.05;
+      rUAXT -= (isChibi ? 0.72 : 0.84) + scanWave * 0.4;
+      rUAYT -= 0.16;
+      rUAZT += isChibi ? 0.38 : 0.28;
+      rLAYT -= isChibi ? 0.48 : 0.62;
+      rLAXT -= (isChibi ? 0.32 : 0.38) + tapWave;
+      rHXT += scanWave * 1.1;
+      rHZT -= 0.18 + tapWave * 0.6;
+      lUAZT -= 0.08;
+      lLAYT += 0.14;
     }
 
     // Active discrete expressive gesture envelope (triggered by Gemini Live tool call or emotion!).
@@ -1178,7 +1208,7 @@ export class BodyMotionEngine {
       eyeSaccadeX: gazeTargetX,
       eyeSaccadeY: gazeTargetY,
       activePosture: effectivePosture,
-      activeGaze: effectiveGaze,
+      activeGaze: isSearching ? "left" : effectiveGaze,
     };
   }
 }

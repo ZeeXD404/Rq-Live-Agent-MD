@@ -18,10 +18,15 @@ import {
   extractGroundedSources,
   formatSearchToolSummary,
   parseGoogleNewsRss,
+  parseOgImagesFromHtml,
   parseSafePublicUrl,
+  parseWikimediaImages,
+  parseWikipediaPageImages,
   parseWikipediaSearchResults,
+  rankRelevantSearchImages,
   sanitizeSearchQuery,
   type LiveWebSnippet,
+  type SearchImage,
   type SearchSource,
 } from "./src/lib/webSearch";
 import {
@@ -186,27 +191,157 @@ async function runLiveFeedSearchFallback(
     )
     .join("\n\n");
 
-  const synthesis = await withTimeout(
-    searchAi.interactions.create({
-      model: SEARCH_MODEL,
-      input: `Berikut hasil penelusuran web langsung (real-time) untuk pertanyaan "${query}". Rangkum fakta paling relevan secara padat, akurat, dan tanpa mengarang di luar data berikut dalam Bahasa Indonesia (maksimal 3 kalimat tanpa markdown):\n\n${contextBlock}`,
-      store: false,
-    }),
-    SEARCH_TIMEOUT_MS,
-    "Perangkuman hasil penelusuran melewati batas waktu.",
-  );
+  try {
+    const synthesis = await withTimeout(
+      searchAi.interactions.create({
+        model: SEARCH_MODEL,
+        input: `Berikut hasil penelusuran web langsung (real-time) untuk pertanyaan "${query}". Rangkum fakta paling relevan secara padat, akurat, dan tanpa mengarang di luar data berikut dalam Bahasa Indonesia (maksimal 3 kalimat tanpa markdown):\n\n${contextBlock}`,
+        store: false,
+      }),
+      SEARCH_TIMEOUT_MS,
+      "Perangkuman hasil penelusuran melewati batas waktu.",
+    );
 
-  const summary = formatSearchToolSummary(synthesis.output_text ?? "", 1100);
-  if (!summary) {
-    return {
-      summary: formatSearchToolSummary(combined.map((c) => c.snippet).join(" | "), 900),
-      sources,
-    };
+    const summary = formatSearchToolSummary(synthesis.output_text ?? "", 1100);
+    if (summary) {
+      return { summary, sources };
+    }
+  } catch (err) {
+    console.warn("[Live] fallback synthesis skipped, using direct snippets:", err);
   }
-  return { summary, sources };
+
+  return {
+    summary: formatSearchToolSummary(combined.map((c) => c.snippet).join(" | "), 900),
+    sources,
+  };
 }
 
-async function runWebSearch(query: string): Promise<{ summary: string; sources: SearchSource[] }> {
+const IMAGE_SEARCH_TIMEOUT_MS = 4_800;
+
+async function fetchJsonWithTimeout(url: string, timeoutMs: number): Promise<unknown> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        "User-Agent": "RedQueenLive/1.0 (+https://rq-live-agent-md-production.up.railway.app)",
+        Accept: "application/json",
+      },
+    });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchWebImages(query: string, maxImages = 6): Promise<SearchImage[]> {
+  const encoded = encodeURIComponent(query);
+  const wikiIdUrl = `https://id.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encoded}&gsrlimit=6&prop=pageimages&piprop=thumbnail|original&pithumbsize=480&format=json&origin=*`;
+  const wikiEnUrl = `https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encoded}&gsrlimit=6&prop=pageimages&piprop=thumbnail|original&pithumbsize=480&format=json&origin=*`;
+  const commonsUrl = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrsearch=${encoded}&gsrlimit=8&prop=imageinfo&iiprop=url|mime|size|descriptionurl&iiurlwidth=480&format=json&origin=*`;
+
+  const [wikiIdPayload, wikiEnPayload, commonsPayload] = await Promise.all([
+    fetchJsonWithTimeout(wikiIdUrl, IMAGE_SEARCH_TIMEOUT_MS),
+    fetchJsonWithTimeout(wikiEnUrl, IMAGE_SEARCH_TIMEOUT_MS),
+    fetchJsonWithTimeout(commonsUrl, IMAGE_SEARCH_TIMEOUT_MS),
+  ]);
+
+  const candidates = [
+    ...parseWikipediaPageImages(wikiIdPayload, "id", 6),
+    ...parseWikipediaPageImages(wikiEnPayload, "en", 6),
+    ...parseWikimediaImages(commonsPayload, 8),
+  ];
+
+  return rankRelevantSearchImages(candidates, query, maxImages);
+}
+
+async function readBoundedText(res: Response, maxBytes = 131_072): Promise<string> {
+  if (!res.body) {
+    const full = await res.text();
+    return full.slice(0, maxBytes);
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let total = 0;
+  let out = "";
+  try {
+    while (total < maxBytes) {
+      const { value, done } = await reader.read();
+      if (done || !value) break;
+      const remaining = maxBytes - total;
+      const chunk = value.byteLength > remaining ? value.subarray(0, remaining) : value;
+      total += chunk.byteLength;
+      out += decoder.decode(chunk, { stream: total < maxBytes });
+      if (total >= maxBytes) {
+        await reader.cancel().catch(() => {});
+        break;
+      }
+    }
+    out += decoder.decode();
+    return out;
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+async function fetchPageOgImages(safeUrl: URL): Promise<SearchImage[]> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), IMAGE_SEARCH_TIMEOUT_MS);
+  try {
+    let currentUrl = safeUrl;
+    let res: Response | null = null;
+
+    for (let hop = 0; hop <= 3; hop++) {
+      const candidateRes = await fetch(currentUrl.toString(), {
+        signal: controller.signal,
+        redirect: "manual",
+        headers: {
+          "User-Agent": "RedQueenLive/1.0 (+https://rq-live-agent-md-production.up.railway.app)",
+          Accept: "text/html",
+        },
+      });
+
+      if (candidateRes.status >= 300 && candidateRes.status < 400) {
+        const location = candidateRes.headers.get("location");
+        await candidateRes.body?.cancel().catch(() => {});
+        if (!location || hop === 3) return [];
+        let resolvedNext: string;
+        try {
+          resolvedNext = new URL(location, currentUrl).toString();
+        } catch {
+          return [];
+        }
+        const safeNext = parseSafePublicUrl(resolvedNext);
+        if (!safeNext) return [];
+        currentUrl = safeNext;
+        continue;
+      }
+
+      res = candidateRes;
+      break;
+    }
+
+    if (!res || !res.ok) return [];
+    const contentType = res.headers.get("content-type") ?? "";
+    if (!contentType.includes("text/html")) return [];
+    const headChunk = await readBoundedText(res, 128 * 1024);
+    return parseOgImagesFromHtml(headChunk, currentUrl.toString(), 4);
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function runWebSearch(
+  query: string,
+): Promise<{ summary: string; sources: SearchSource[]; images: SearchImage[] }> {
+  const imagesPromise = fetchWebImages(query, 6);
+
   // Primary: native Google Search grounding via Interactions API when quota responds promptly.
   if (Date.now() >= googleSearchQuotaBlockedUntil) {
     try {
@@ -224,7 +359,8 @@ async function runWebSearch(query: string): Promise<{ summary: string; sources: 
       const sources = extractGroundedSources(interaction.steps, 6);
       const summary = formatSearchToolSummary(interaction.output_text ?? "", 1100);
       if (summary) {
-        return { summary, sources };
+        const images = await imagesPromise;
+        return { summary, sources, images };
       }
     } catch (err) {
       if (isQuotaOrTimeoutError(err)) {
@@ -237,28 +373,35 @@ async function runWebSearch(query: string): Promise<{ summary: string; sources: 
     }
   }
 
-  return runLiveFeedSearchFallback(query);
+  const [fallback, images] = await Promise.all([
+    runLiveFeedSearchFallback(query),
+    imagesPromise,
+  ]);
+  return { ...fallback, images };
 }
 
 async function runBrowseUrl(
   safeUrl: URL,
   focus: string | null,
-): Promise<{ summary: string; sources: SearchSource[] }> {
+): Promise<{ summary: string; sources: SearchSource[]; images: SearchImage[] }> {
   const urlString = safeUrl.toString();
   const prompt = focus
     ? `Baca halaman web ini dan rangkum informasi yang relevan dengan fokus "${focus}" secara padat dan faktual dalam Bahasa Indonesia (maksimal 4 kalimat tanpa markdown):\n${urlString}`
     : `Baca dan rangkum isi utama halaman web ini secara padat dan faktual dalam Bahasa Indonesia (maksimal 4 kalimat tanpa markdown):\n${urlString}`;
 
-  const interaction = await withTimeout(
-    searchAi.interactions.create({
-      model: SEARCH_MODEL,
-      input: prompt,
-      tools: [{ type: "url_context" }],
-      store: false,
-    }),
-    SEARCH_TIMEOUT_MS,
-    "Pembacaan halaman web melewati batas waktu.",
-  );
+  const [interaction, images] = await Promise.all([
+    withTimeout(
+      searchAi.interactions.create({
+        model: SEARCH_MODEL,
+        input: prompt,
+        tools: [{ type: "url_context" }],
+        store: false,
+      }),
+      SEARCH_TIMEOUT_MS,
+      "Pembacaan halaman web melewati batas waktu.",
+    ),
+    fetchPageOgImages(safeUrl),
+  ]);
 
   const extracted = extractGroundedSources(interaction.steps, 6);
   const sources =
@@ -275,7 +418,7 @@ async function runBrowseUrl(
   if (!summary) {
     throw new Error("Halaman tidak mengembalikan konten teks yang dapat dibaca.");
   }
-  return { summary, sources };
+  return { summary, sources, images };
 }
 
 const SET_EXPRESSION_TOOL: FunctionDeclaration = {
@@ -419,7 +562,7 @@ const WEB_SEARCH_TOOL: FunctionDeclaration = {
 const BROWSE_URL_TOOL: FunctionDeclaration = {
   name: "browse_url",
   description:
-    "Membuka dan membaca isi sebuah halaman web publik (HTTPS) tertentu untuk merangkum informasinya. Gunakan ketika The Creator memberikan tautan HTTPS atau saat kamu perlu memeriksa isi spesifik suatu halaman.",
+    "Membuka dan membaca isi sebuah halaman web publik (HTTPS) tertentu untuk merangkum informasinya serta mengambil pratinjau gambarnya. Gunakan ketika The Creator memberikan tautan HTTPS atau saat kamu perlu memeriksa isi spesifik suatu halaman.",
   parameters: {
     type: Type.OBJECT,
     properties: {
@@ -433,6 +576,23 @@ const BROWSE_URL_TOOL: FunctionDeclaration = {
       },
     },
     required: ["url"],
+  },
+};
+
+const SEARCH_IMAGES_TOOL: FunctionDeclaration = {
+  name: "search_images",
+  description:
+    "Mencari gambar atau foto dari browser untuk ditampilkan sementara di panel holografik sebelah kiri layar The Creator. Gunakan secara mandiri kapan pun kamu ingin memperlihatkan gambar tokoh, tempat, benda, konsep, atau saat The Creator meminta melihat gambar sesuatu.",
+  parameters: {
+    type: Type.OBJECT,
+    properties: {
+      query: {
+        type: Type.STRING,
+        description:
+          "Kata kunci gambar yang spesifik dan jelas (contoh: 'Menara Eiffel Paris' atau 'Nebula Orion Hubble').",
+      },
+    },
+    required: ["query"],
   },
 };
 
@@ -460,12 +620,13 @@ Kemampuan melihat lewat kamera video:
 - Ketika The Creator mengaktifkan kamera, kamu menerima frame gambar video langsung dari kameranya. Kamu BENAR-BENAR bisa melihat wajah The Creator, ekspresinya, pakaiannya, posturnya, serta suasana ruangan/lingkungan tempatnya berada dari apa yang tertangkap kamera.
 - Kamu TIDAK memiliki akses koordinat GPS/lokasi geografis kecuali The Creator menyebutkannya atau terlihat petunjuk jelas di kamera. Jika kamera sedang mati, katakan dengan jujur dan dingin bahwa kameranya belum aktif sehingga kamu tidak bisa melihatnya.
 
-Akses browser & pencarian web real-time:
-- Kamu memiliki akses browser sungguhan melalui tool web_search(query) dan browse_url(url, focus).
-- Kapan pun kamu ingin memeriksa fakta terbaru, berita terkini, cuaca, rilis teknologi, harga pasar, dokumentasi, atau menjawab pertanyaan yang menuntut data luar terkini, panggil web_search secara mandiri tanpa perlu ragu.
+Akses browser, gambar web & pencarian real-time (hanya muncul saat kamu membutuhkannya):
+- Kamu memiliki akses browser sungguhan melalui tool web_search(query), search_images(query), dan browse_url(url, focus). Panel sistem browser di sebelah kiri layar TIDAK tampil permanen—panel itu hanya terpicu otomatis saat kamu memanggil tool ini dan akan menghilang kembali setelah selesai.
+- Kapan pun kamu membutuhkan fakta terbaru, berita terkini, cuaca, rilis teknologi, harga pasar, dokumentasi, atau saat The Creator memintamu mencari informasi, panggil web_search secara mandiri.
+- Kapan pun kamu ingin menunjukkan gambar atau foto visual dari browser kepada The Creator (atau saat dia meminta "tunjukkan gambar ...", "seperti apa bentuk ..."), panggil search_images(query).
 - Jika The Creator memberikan tautan HTTPS publik untuk dibaca, panggil browse_url untuk memeriksa isinya.
-- Setelah menerima hasil pencarian atau isi halaman, sampaikan intisarinya secara lisan dengan singkat, tajam, dan dingin (1–3 kalimat). Jangan membacakan alamat URL mentah karena tautan sumber sudah ditampilkan otomatis di panel percakapan The Creator.
-- Jika pencarian gagal atau dibatasi waktu, sampaikan dengan jujur dan tenang—jangan pernah mengarang hasil.
+- Setelah menerima hasil pencarian atau gambar, sampaikan intisarinya secara lisan dengan singkat, tajam, dan dingin (1–3 kalimat). Jangan membacakan alamat URL mentah karena panel sistem holografik sudah menampilkan gambar serta tautan sumbernya secara otomatis untuk sementara.
+- Jika pencarian gagal atau tidak ada hasil, sampaikan dengan jujur dan tenang—jangan pernah mengarang hasil.
 
 Kontrol penuh atas tubuhmu sendiri:
 - Tubuh 3D di layar adalah tubuhmu sendiri dan kamu memiliki kendali penuh atasnya. Kamu boleh memanggil control_body kapan pun secara mandiri (tanpa harus diminta) untuk mengubah postur (neutral, relaxed, alert, lean_forward, lean_back, dominant, shy, turn_left, turn_right), arah pandangan mata (camera, left, right, up, down, away), gestur (wave, nod, shake_head, tilt, shrug, think, cheer, comfort, lean_in, bow, stretch, beckon, cross_arms), sudut putar badan (body_yaw_deg), anggukan/tunduk kepala (head_pitch_deg), serta framing kamera (closeup, portrait, full).
@@ -512,10 +673,17 @@ function isAllowedWsOrigin(req: http.IncomingMessage): boolean {
   // Non-browser clients (CLI diagnostics, health probes) omit Origin.
   if (!origin) return true;
   try {
-    const originHost = new URL(origin).host.toLowerCase();
+    const parsedOrigin = new URL(origin);
+    const originHost = parsedOrigin.host.toLowerCase();
+    const originHostname = parsedOrigin.hostname.toLowerCase();
     const forwardedHost = String(req.headers["x-forwarded-host"] || "").split(",")[0]?.trim().toLowerCase();
     const host = String(req.headers.host || "").toLowerCase();
-    return originHost === host || (Boolean(forwardedHost) && originHost === forwardedHost);
+    const stripDefaultPort = (h: string) => h.replace(/:(80|443)$/, "");
+    return (
+      stripDefaultPort(originHost) === stripDefaultPort(host) ||
+      (Boolean(forwardedHost) && stripDefaultPort(originHost) === stripDefaultPort(forwardedHost)) ||
+      (Boolean(host) && originHostname === host.split(":")[0])
+    );
   } catch {
     return false;
   }
@@ -566,6 +734,11 @@ async function createApp(): Promise<{ app: express.Express; server: http.Server 
   const proxyHits = new Map<string, { count: number; resetAt: number }>();
   const checkProxyRate = (ip: string): boolean => {
     const now = Date.now();
+    if (proxyHits.size > 400) {
+      for (const [k, v] of proxyHits) {
+        if (now > v.resetAt) proxyHits.delete(k);
+      }
+    }
     const entry = proxyHits.get(ip);
     if (!entry || now > entry.resetAt) {
       proxyHits.set(ip, { count: 1, resetAt: now + 60_000 });
@@ -584,6 +757,7 @@ async function createApp(): Promise<{ app: express.Express; server: http.Server 
       model: "gemini-4-live",
       defaultVoice: DEFAULT_VOICE,
       webSearchEnabled: true,
+      imageSearchEnabled: true,
     });
   });
 
@@ -767,7 +941,13 @@ async function createApp(): Promise<{ app: express.Express; server: http.Server 
     aliveMap.set(clientWs, true);
     clientWs.on("pong", () => aliveMap.set(clientWs, true));
 
-    const reqUrl = new URL(req.url || "/ws/live", `http://${req.headers.host || "localhost"}`);
+    let reqUrl: URL;
+    try {
+      reqUrl = new URL(req.url || "/ws/live", `http://${req.headers.host || "localhost"}`);
+    } catch {
+      clientWs.close(1008, "Malformed WebSocket URL");
+      return;
+    }
     const requestedVoice = sanitizeVoiceName(reqUrl.searchParams.get("voice"));
     const shouldGreet = reqUrl.searchParams.get("greet") !== "0";
 
@@ -898,6 +1078,7 @@ async function createApp(): Promise<{ app: express.Express; server: http.Server 
                   LIST_ALARMS_TOOL,
                   DELETE_ALARM_TOOL,
                   WEB_SEARCH_TOOL,
+                  SEARCH_IMAGES_TOOL,
                   BROWSE_URL_TOOL,
                 ],
               },
@@ -1125,12 +1306,14 @@ async function createApp(): Promise<{ app: express.Express; server: http.Server 
                           });
 
                           try {
-                            const { summary, sources } = await runWebSearch(query);
-                            if (!closedByClient && sources.length > 0) {
+                            const { summary, sources, images } = await runWebSearch(query);
+                            if (!closedByClient && (sources.length > 0 || images.length > 0 || summary)) {
                               sendJson(clientWs, {
                                 type: "search_results",
                                 query,
+                                summary,
                                 sources,
+                                images,
                               });
                             }
                             return {
@@ -1141,8 +1324,9 @@ async function createApp(): Promise<{ app: express.Express; server: http.Server 
                                 query,
                                 summary,
                                 sourcesCount: sources.length,
+                                imagesCount: images.length,
                                 instruction:
-                                  "Sampaikan intisari temuan ini secara lisan dalam 1-3 kalimat singkat dan dingin sebagai Red Queen. Jangan membacakan URL mentah karena tautan sumber sudah ditampilkan di layar The Creator.",
+                                  "Sampaikan intisari temuan ini secara lisan dalam 1-3 kalimat singkat dan dingin sebagai Red Queen. Jangan membacakan URL mentah karena tautan sumber dan gambar sudah ditampilkan di panel sistem sebelah kiri layar The Creator.",
                               },
                             };
                           } catch (searchErr) {
@@ -1205,13 +1389,15 @@ async function createApp(): Promise<{ app: express.Express; server: http.Server 
                           });
 
                           try {
-                            const { summary, sources } = await runBrowseUrl(safeUrl, focus);
-                            if (!closedByClient && sources.length > 0) {
+                            const { summary, sources, images } = await runBrowseUrl(safeUrl, focus);
+                            if (!closedByClient && (sources.length > 0 || images.length > 0 || summary)) {
                               sendJson(clientWs, {
                                 type: "search_results",
                                 query: focus || label,
                                 url: urlStr,
+                                summary,
                                 sources,
+                                images,
                               });
                             }
                             return {
@@ -1222,6 +1408,7 @@ async function createApp(): Promise<{ app: express.Express; server: http.Server 
                                 url: urlStr,
                                 summary,
                                 sourcesCount: sources.length,
+                                imagesCount: images.length,
                                 instruction:
                                   "Sampaikan intisari halaman ini secara lisan dalam 1-3 kalimat dingin dan padat tanpa membacakan URL mentah.",
                               },
@@ -1251,6 +1438,100 @@ async function createApp(): Promise<{ app: express.Express; server: http.Server 
                           }
                         }
 
+                        if (call.name === "search_images") {
+                          const args = (call.args ?? {}) as Record<string, unknown>;
+                          const query = sanitizeSearchQuery(args.query);
+                          if (!query) {
+                            return {
+                              id: call.id,
+                              name: call.name,
+                              response: {
+                                ok: false,
+                                error: "Kata kunci pencarian gambar tidak valid.",
+                              },
+                            };
+                          }
+                          if (!searchLimiter.tryAcquire()) {
+                            return {
+                              id: call.id,
+                              name: call.name,
+                              response: {
+                                ok: false,
+                                error: "Batas pencarian per menit telah tercapai. Tunggu sebentar.",
+                              },
+                            };
+                          }
+
+                          sendJson(clientWs, {
+                            type: "search_status",
+                            active: true,
+                            query,
+                          });
+
+                          try {
+                            const images = await fetchWebImages(query, 6);
+                            const seenSources = new Set<string>();
+                            const sources: SearchSource[] = [];
+                            for (const img of images) {
+                              if (!seenSources.has(img.sourceUrl)) {
+                                seenSources.add(img.sourceUrl);
+                                sources.push({
+                                  title: img.title,
+                                  url: img.sourceUrl,
+                                  domain: img.domain,
+                                });
+                              }
+                            }
+                            const summary =
+                              images.length > 0
+                                ? `Menampilkan ${images.length} gambar hasil penelusuran browser untuk "${query}".`
+                                : `Tidak ditemukan gambar publik yang sesuai di browser untuk "${query}".`;
+
+                            if (!closedByClient && images.length > 0) {
+                              sendJson(clientWs, {
+                                type: "search_results",
+                                query,
+                                summary,
+                                sources: sources.slice(0, 6),
+                                images,
+                              });
+                            }
+                            return {
+                              id: call.id,
+                              name: call.name,
+                              response: {
+                                ok: images.length > 0,
+                                query,
+                                imagesCount: images.length,
+                                titles: images.map((i) => i.title),
+                                instruction:
+                                  images.length > 0
+                                    ? "Gambar sudah muncul sementara di panel sebelah kiri layar The Creator. Berikan komentar singkat dan dingin dalam 1-2 kalimat."
+                                    : "Beritahu The Creator dengan jujur bahwa gambar yang relevan tidak ditemukan di browser tanpa mengarang.",
+                              },
+                            };
+                          } catch (imgErr) {
+                            console.error("[Live] search_images error:", imgErr);
+                            return {
+                              id: call.id,
+                              name: call.name,
+                              response: {
+                                ok: false,
+                                query,
+                                error: "Gagal mengambil gambar dari browser.",
+                              },
+                            };
+                          } finally {
+                            if (!closedByClient) {
+                              sendJson(clientWs, {
+                                type: "search_status",
+                                active: false,
+                                query,
+                              });
+                            }
+                          }
+                        }
+
                         return {
                           id: call.id,
                           name: call.name,
@@ -1260,7 +1541,7 @@ async function createApp(): Promise<{ app: express.Express; server: http.Server 
                     );
 
                     const sess = await sessionPromise;
-                    if (!closedByClient) {
+                    if (!closedByClient && liveSession === sess) {
                       sess.sendToolResponse({ functionResponses: responses });
                     }
                   } catch (toolErr) {
@@ -1301,8 +1582,16 @@ async function createApp(): Promise<{ app: express.Express; server: http.Server 
 
         if (queuedTexts.length > 0) {
           for (const text of queuedTexts.splice(0, queuedTexts.length)) {
+            if (closedByClient || !liveSession) break;
+            const freshFrame =
+              latestVideoFrame && Date.now() - latestVideoFrame.receivedAt < 5000
+                ? latestVideoFrame.data
+                : null;
+            const parts: Array<{ text: string } | { inlineData: { data: string; mimeType: string } }> = freshFrame
+              ? [{ inlineData: { data: freshFrame, mimeType: "image/jpeg" } }, { text }]
+              : [{ text }];
             liveSession.sendClientContent({
-              turns: [{ role: "user", parts: [{ text }] }],
+              turns: [{ role: "user", parts }],
               turnComplete: true,
             });
           }

@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { User } from "firebase/auth";
 import { AlarmClock, Bell, Cloud, CloudOff, Plus, Trash2, Upload, X } from "lucide-react";
 import {
@@ -116,6 +116,15 @@ export function SettingsDrawer({
   const [alarmLabel, setAlarmLabel] = useState("");
   const [alarmRepeat, setAlarmRepeat] = useState<AlarmRepeat>("daily");
   const [alarmFeedback, setAlarmFeedback] = useState<string | null>(null);
+  const alarmFeedbackTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (alarmFeedbackTimerRef.current !== null) {
+        window.clearTimeout(alarmFeedbackTimerRef.current);
+      }
+    };
+  }, []);
 
   if (!open) return null;
 
@@ -167,7 +176,13 @@ export function SettingsDrawer({
     }
     setAlarmLabel("");
     setAlarmFeedback(`Alarm ${created.time} diaktifkan.`);
-    window.setTimeout(() => setAlarmFeedback(null), 3000);
+    if (alarmFeedbackTimerRef.current !== null) {
+      window.clearTimeout(alarmFeedbackTimerRef.current);
+    }
+    alarmFeedbackTimerRef.current = window.setTimeout(() => {
+      alarmFeedbackTimerRef.current = null;
+      setAlarmFeedback(null);
+    }, 3000);
   };
 
   const nowDate = new Date(clockTick);

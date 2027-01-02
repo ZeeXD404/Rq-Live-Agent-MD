@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { VRM, VRMLoaderPlugin, VRMUtils } from "@pixiv/three-vrm";
 import {
@@ -19,8 +20,11 @@ export type CameraPreset = "closeup" | "portrait" | "full";
 interface VrmStageProps {
   modelUrl: string;
   modelName: string;
+  modelReloadSignal?: number;
   isChibiHint?: boolean;
+  isSearching?: boolean;
   cameraPreset: CameraPreset;
+  resetCameraSignal?: number;
   sampleAudioFrame: (dt: number) => AudioMotionFrame;
   getEmotionTarget: () => { emotion: Emotion; intensity: number };
   onLoadStateChange?: (state: {
@@ -303,8 +307,11 @@ function setVrmNaturalRestPose(bones: CachedVrmBones, rotSignXZ: number, isChibi
 export function VrmStage({
   modelUrl,
   modelName,
+  modelReloadSignal = 0,
   isChibiHint,
+  isSearching = false,
   cameraPreset,
+  resetCameraSignal = 0,
   sampleAudioFrame,
   getEmotionTarget,
   onLoadStateChange,
@@ -317,9 +324,12 @@ export function VrmStage({
   const onLoadStateChangeRef = useRef(onLoadStateChange);
   const cameraPresetRef = useRef<CameraPreset>(cameraPreset);
   const isChibiHintRef = useRef<boolean>(Boolean(isChibiHint));
+  const isSearchingRef = useRef<boolean>(Boolean(isSearching));
   const loadModelFnRef = useRef<((url: string) => void) | null>(null);
+  const requestCameraTransitionRef = useRef<(() => void) | null>(null);
 
   isChibiHintRef.current = Boolean(isChibiHint);
+  isSearchingRef.current = Boolean(isSearching);
 
   useEffect(() => {
     sampleAudioFrameRef.current = sampleAudioFrame;
@@ -335,7 +345,14 @@ export function VrmStage({
 
   useEffect(() => {
     cameraPresetRef.current = cameraPreset;
+    requestCameraTransitionRef.current?.();
   }, [cameraPreset]);
+
+  useEffect(() => {
+    if (resetCameraSignal > 0) {
+      requestCameraTransitionRef.current?.();
+    }
+  }, [resetCameraSignal]);
 
   // Mount Three.js + VRM scene once.
   useEffect(() => {
@@ -349,9 +366,9 @@ export function VrmStage({
     const width = container.clientWidth || window.innerWidth;
     const height = container.clientHeight || window.innerHeight;
 
-    const camera = new THREE.PerspectiveCamera(28, width / height, 0.1, 35);
-    camera.position.set(0, 1.38, 1.68);
-    camera.lookAt(0, 1.32, 0);
+    const camera = new THREE.PerspectiveCamera(28, width / height, 0.05, 50);
+    camera.position.set(0, 0.72, 3.25);
+    camera.lookAt(0, 0.65, 0);
 
     const renderer = new THREE.WebGLRenderer({
       antialias: !isSoftwareGl,
@@ -487,6 +504,63 @@ export function VrmStage({
     motes.instanceMatrix.needsUpdate = true;
     scene.add(motes);
 
+    // Diegetic 3D holographic crimson scan rig floating to screen-LEFT (-X) while searching the web.
+    const holoGroup = new THREE.Group();
+    holoGroup.position.set(-0.62, 0.92, 0.18);
+    holoGroup.rotation.y = 0.36;
+    const holoOuterGeo = new THREE.RingGeometry(0.18, 0.194, 40, 1, 0, Math.PI * 1.45);
+    const holoOuterMat = new THREE.MeshBasicMaterial({
+      color: 0xe12d4a,
+      transparent: true,
+      opacity: 0,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const holoOuterRing = new THREE.Mesh(holoOuterGeo, holoOuterMat);
+    const holoInnerGeo = new THREE.RingGeometry(0.11, 0.12, 32, 1, Math.PI * 0.4, Math.PI * 1.25);
+    const holoInnerMat = new THREE.MeshBasicMaterial({
+      color: 0xff8fa0,
+      transparent: true,
+      opacity: 0,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const holoInnerRing = new THREE.Mesh(holoInnerGeo, holoInnerMat);
+    const holoScanGeo = new THREE.PlaneGeometry(0.24, 0.008);
+    const holoScanMat = new THREE.MeshBasicMaterial({
+      color: 0xff526c,
+      transparent: true,
+      opacity: 0,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const holoScanLine = new THREE.Mesh(holoScanGeo, holoScanMat);
+    holoGroup.add(holoOuterRing, holoInnerRing, holoScanLine);
+    holoGroup.visible = false;
+    scene.add(holoGroup);
+
+    // Full free OrbitControls: 1-finger/left-drag rotate 360°, 2-finger pinch/wheel zoom, 2-finger/right-drag pan anywhere.
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableRotate = true;
+    controls.enableZoom = true;
+    controls.enablePan = true;
+    controls.screenSpacePanning = true;
+    controls.enableDamping = !isSoftwareGl;
+    controls.dampingFactor = 0.08;
+    controls.rotateSpeed = 0.78;
+    controls.zoomSpeed = 0.95;
+    controls.panSpeed = 0.85;
+    controls.minPolarAngle = 0.08;
+    controls.maxPolarAngle = Math.PI - 0.12;
+    controls.minDistance = 0.32;
+    controls.maxDistance = 9.5;
+    controls.touches = {
+      ONE: THREE.TOUCH.ROTATE,
+      TWO: THREE.TOUCH.DOLLY_PAN,
+    };
+    controls.target.set(0, 0.65, 0);
+    controls.update();
+
     // Runtime VRM state.
     let currentVrm: VRM | null = null;
     let cachedBones: CachedVrmBones | null = null;
@@ -495,16 +569,16 @@ export function VrmStage({
     let loadTicket = 0;
     let headRestY = 1.38;
     let modelHeight = 1.56;
+    let modelScaleFactor = 1;
     let hipsRestY = 0;
     let blinkState = createBlinkState(3.2);
     let exprWeights = createZeroExpressionWeights();
     const motionEngine = new BodyMotionEngine();
     let pointerX = 0;
     let pointerY = 0;
-    let orbitYaw = 0;
-    let isDragging = false;
-    let dragStartX = 0;
-    let dragStartYaw = 0;
+    let userControlling = false;
+    let transitionActive = false;
+    let holoBlend = 0;
     let canvasRect = renderer.domElement.getBoundingClientRect();
     const emotionTintTarget = new THREE.Color("#3b0c18");
     let camInitialized = false;
@@ -515,7 +589,44 @@ export function VrmStage({
     let lastDomSpeaking = "";
     let lastDomPosture = "";
     let lastDomGaze = "";
+    let lastDomSearching = "";
     let frameCounter = 0;
+
+    controls.addEventListener("start", () => {
+      userControlling = true;
+      transitionActive = false;
+    });
+    controls.addEventListener("end", () => {
+      userControlling = false;
+    });
+
+    const computePresetTargets = (preset: CameraPreset) => {
+      const aspect = Math.max(0.4, camera.aspect || 1);
+      const narrowBoost = aspect < 0.78 ? THREE.MathUtils.clamp(0.86 / aspect, 1.0, 1.24) : 1.0;
+
+      if (preset === "closeup") {
+        const dist = Math.max(0.75, modelHeight * 0.58) * (aspect < 0.78 ? 1.15 : 1.0);
+        _camLookTarget.set(0, headRestY + modelHeight * 0.01, 0);
+        _camPosTarget.set(0, headRestY + modelHeight * 0.02, dist);
+      } else if (preset === "full") {
+        // Fit hat-to-shoes clearly above the bottom subtitle caption bar and control dock.
+        const vFovRad = THREE.MathUtils.degToRad(camera.fov);
+        const fitDist = (modelHeight * 0.78) / Math.tan(vFovRad * 0.5);
+        const dist = Math.max(2.6, fitDist * narrowBoost);
+        // Lowering lookY lifts the character vertically into the unobstructed upper-center stage.
+        const lookY = modelHeight * 0.34;
+        _camLookTarget.set(0, lookY, 0);
+        _camPosTarget.set(0, lookY + modelHeight * 0.04, dist);
+      } else {
+        const dist = Math.max(1.4, modelHeight * 1.05) * (aspect < 0.78 ? 1.18 : 1.0);
+        _camLookTarget.set(0, headRestY - modelHeight * 0.06, 0);
+        _camPosTarget.set(0, headRestY, dist);
+      }
+    };
+
+    requestCameraTransitionRef.current = () => {
+      transitionActive = true;
+    };
 
     const loader = new GLTFLoader();
     loader.register((parser) => new VRMLoaderPlugin(parser));
@@ -554,11 +665,15 @@ export function VrmStage({
       const headRatio = Math.max(0, (modelHeight - headRestY) / modelHeight);
       const isChibi = isChibiHintRef.current || modelHeight < 1.15 || headRatio > 0.23;
       const heightScale = THREE.MathUtils.clamp(modelHeight / 1.52, 0.4, 1.35);
+      modelScaleFactor = heightScale;
 
       const footScale = THREE.MathUtils.clamp(heightScale, 0.48, 1.25);
       ringMesh.scale.setScalar(footScale);
       outerRingMesh.scale.setScalar(footScale);
       contactShadow.scale.setScalar(footScale);
+      holoGroup.position.set(-0.56 * footScale, modelHeight * 0.62, 0.22 * footScale);
+      holoGroup.scale.setScalar(THREE.MathUtils.clamp(heightScale, 0.68, 1.15));
+      controls.maxDistance = Math.max(9.0, modelHeight * 5.2);
 
       return { isChibi, heightScale };
     };
@@ -636,7 +751,7 @@ export function VrmStage({
           }
 
           camInitialized = false;
-          orbitYaw = 0;
+          transitionActive = true;
           renderer.domElement.setAttribute("data-vrm-loaded", "true");
 
           onLoadStateChangeRef.current?.({
@@ -682,61 +797,41 @@ export function VrmStage({
     loadModelFnRef.current = triggerLoadModel;
     triggerLoadModel(modelUrl);
 
-    // Zero-reflow pointer tracking using cached canvasRect + pointer capture for buttery-smooth orbit dragging.
+    // Passive gaze pointer tracking + double-click resets view smoothly.
     const onPointerMove = (e: PointerEvent) => {
       if (canvasRect.width <= 0 || canvasRect.height <= 0) return;
       pointerX = ((e.clientX - canvasRect.left) / canvasRect.width) * 2 - 1;
       pointerY = -(((e.clientY - canvasRect.top) / canvasRect.height) * 2 - 1);
-
-      if (isDragging) {
-        const dx = e.clientX - dragStartX;
-        orbitYaw = THREE.MathUtils.clamp(dragStartYaw - dx * 0.006, -1.25, 1.25);
-      }
     };
 
-    const onPointerDown = (e: PointerEvent) => {
-      if (e.button !== 0 && e.pointerType === "mouse") return;
-      isDragging = true;
-      dragStartX = e.clientX;
-      dragStartYaw = orbitYaw;
-      try {
-        renderer.domElement.setPointerCapture(e.pointerId);
-      } catch {
-        // ignore if unsupported
-      }
-    };
-
-    const onPointerUp = (e: PointerEvent) => {
-      if (!isDragging) return;
-      isDragging = false;
-      try {
-        renderer.domElement.releasePointerCapture(e.pointerId);
-      } catch {
-        // ignore
-      }
+    const onDoubleClick = () => {
+      transitionActive = true;
     };
 
     renderer.domElement.addEventListener("pointermove", onPointerMove, { passive: true });
-    renderer.domElement.addEventListener("pointerdown", onPointerDown, { passive: true });
-    renderer.domElement.addEventListener("pointerup", onPointerUp, { passive: true });
-    renderer.domElement.addEventListener("pointercancel", onPointerUp, { passive: true });
+    renderer.domElement.addEventListener("dblclick", onDoubleClick);
 
     const onResize = () => {
       const w = container.clientWidth || window.innerWidth;
       const h = container.clientHeight || window.innerHeight;
+      if (w <= 0 || h <= 0) return;
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
       canvasRect = renderer.domElement.getBoundingClientRect();
     };
     window.addEventListener("resize", onResize, { passive: true });
+    const resizeObserver =
+      typeof ResizeObserver !== "undefined" ? new ResizeObserver(onResize) : null;
+    resizeObserver?.observe(container);
 
     if (!isSoftwareGl) {
       renderer.compile(scene, camera);
     }
 
     let disposed = false;
-    let frameId = 0;
+    let rafId = 0;
+    let timeoutId = 0;
     let lastTime = performance.now();
     let elapsed = 0;
 
@@ -752,15 +847,15 @@ export function VrmStage({
           }
           const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
           if (state === gl.UNSIGNALED) {
-            frameId = window.setTimeout(poll, 5);
+            timeoutId = window.setTimeout(poll, 5);
           } else {
             if (sync) gl.deleteSync(sync);
-            frameId = window.setTimeout(cb, 80);
+            timeoutId = window.setTimeout(cb, 80);
           }
         };
-        frameId = window.setTimeout(poll, 5);
+        timeoutId = window.setTimeout(poll, 5);
       } else {
-        frameId = window.setTimeout(cb, 80);
+        timeoutId = window.setTimeout(cb, 80);
       }
     }
 
@@ -834,8 +929,8 @@ export function VrmStage({
         dt,
       );
 
-      // Update lightweight ambient dust motes every 2nd frame while idle (skip during active drag!).
-      if (!isDragging && frameCounter % 2 === 0) {
+      // Update lightweight ambient dust motes every 2nd frame while idle (skip during active camera move!).
+      if (!userControlling && frameCounter % 2 === 0) {
         for (let i = 0; i < particleCount; i++) {
           const seed = moteSeeds[i];
           dummy.position.set(
@@ -851,45 +946,49 @@ export function VrmStage({
         motes.instanceMatrix.needsUpdate = true;
       }
 
-      // Camera target from framing preset.
-      const preset = cameraPresetRef.current;
-      let dist = 1.52;
-      let lookY = headRestY - 0.06;
-      let camY = headRestY + 0.02;
-
-      if (preset === "closeup") {
-        dist = Math.max(0.95, modelHeight * 0.62);
-        lookY = headRestY + modelHeight * 0.02;
-        camY = headRestY + modelHeight * 0.03;
-      } else if (preset === "full") {
-        dist = Math.max(3.15, modelHeight * 2.28);
-        lookY = modelHeight * 0.52;
-        camY = modelHeight * 0.56;
+      // Smoothly animate diegetic 3D holographic crimson ring on screen-LEFT while searching the web.
+      const searchingNow = isSearchingRef.current;
+      holoBlend = THREE.MathUtils.damp(holoBlend, searchingNow ? 1 : 0, 7, dt);
+      if (holoBlend > 0.02) {
+        holoGroup.visible = true;
+        holoGroup.position.y = modelHeight * 0.62 + Math.sin(elapsed * 2.1) * 0.018 * modelScaleFactor;
+        holoOuterRing.rotation.z = elapsed * 0.9;
+        holoInnerRing.rotation.z = -elapsed * 1.35;
+        holoScanLine.position.y = Math.sin(elapsed * 3.4) * 0.11;
+        holoOuterMat.opacity = 0.72 * holoBlend;
+        holoInnerMat.opacity = 0.55 * holoBlend;
+        holoScanMat.opacity = 0.85 * holoBlend;
       } else {
-        dist = Math.max(1.54, modelHeight * 1.05);
-        lookY = headRestY - modelHeight * 0.04;
-        camY = headRestY + modelHeight * 0.02;
+        holoGroup.visible = false;
       }
 
-      const subtleBreathingCamY = isDragging ? 0 : Math.sin(elapsed * 0.85) * 0.005;
-      _camPosTarget.set(
-        Math.sin(orbitYaw) * dist,
-        camY + subtleBreathingCamY,
-        Math.cos(orbitYaw) * dist,
-      );
-      _camLookTarget.set(0, lookY, 0);
-
+      // Initial framing or user-triggered preset transition (immediately cancelled on manual OrbitControls drag/pan/zoom!).
       if (!camInitialized) {
+        computePresetTargets(cameraPresetRef.current);
         camera.position.copy(_camPosTarget);
-        camera.lookAt(_camLookTarget);
+        controls.target.copy(_camLookTarget);
+        controls.update();
         camInitialized = true;
+        transitionActive = false;
+      } else if (transitionActive) {
+        computePresetTargets(cameraPresetRef.current);
+        camera.position.x = THREE.MathUtils.damp(camera.position.x, _camPosTarget.x, 7.5, dt);
+        camera.position.y = THREE.MathUtils.damp(camera.position.y, _camPosTarget.y, 7.5, dt);
+        camera.position.z = THREE.MathUtils.damp(camera.position.z, _camPosTarget.z, 7.5, dt);
+        controls.target.x = THREE.MathUtils.damp(controls.target.x, _camLookTarget.x, 7.5, dt);
+        controls.target.y = THREE.MathUtils.damp(controls.target.y, _camLookTarget.y, 7.5, dt);
+        controls.target.z = THREE.MathUtils.damp(controls.target.z, _camLookTarget.z, 7.5, dt);
+        if (
+          camera.position.distanceToSquared(_camPosTarget) < 0.0004 &&
+          controls.target.distanceToSquared(_camLookTarget) < 0.0004
+        ) {
+          camera.position.copy(_camPosTarget);
+          controls.target.copy(_camLookTarget);
+          transitionActive = false;
+        }
+        controls.update();
       } else {
-        // Snappy immediate response while dragging, silky ease after release.
-        const camLambda = isDragging ? 18 : 6.5;
-        camera.position.x = THREE.MathUtils.damp(camera.position.x, _camPosTarget.x, camLambda, dt);
-        camera.position.y = THREE.MathUtils.damp(camera.position.y, _camPosTarget.y, camLambda, dt);
-        camera.position.z = THREE.MathUtils.damp(camera.position.z, _camPosTarget.z, camLambda, dt);
-        camera.lookAt(_camLookTarget);
+        controls.update();
       }
 
       // Update VRM avatar animation using cached bone nodes (zero per-frame string lookups).
@@ -955,6 +1054,7 @@ export function VrmStage({
           userMicLevel: micLevel,
           pointerX,
           pointerY,
+          isSearching: searchingNow,
         });
 
         const explicitGaze = pose.activeGaze !== "camera";
@@ -1091,6 +1191,11 @@ export function VrmStage({
           lastDomGaze = pose.activeGaze;
           renderer.domElement.setAttribute("data-gaze", pose.activeGaze);
         }
+        const searchingAttr = searchingNow ? "true" : "false";
+        if (searchingAttr !== lastDomSearching) {
+          lastDomSearching = searchingAttr;
+          renderer.domElement.setAttribute("data-searching", searchingAttr);
+        }
       }
 
       renderer.render(scene, camera);
@@ -1098,23 +1203,23 @@ export function VrmStage({
       if (isSoftwareGl) {
         afterDraw(tick);
       } else {
-        frameId = requestAnimationFrame(tick);
+        rafId = requestAnimationFrame(tick);
       }
     };
 
-    frameId = requestAnimationFrame(tick);
+    rafId = requestAnimationFrame(tick);
 
     return () => {
       disposed = true;
-      cancelAnimationFrame(frameId);
-      clearTimeout(frameId);
+      cancelAnimationFrame(rafId);
+      clearTimeout(timeoutId);
+      resizeObserver?.disconnect();
       renderer.domElement.removeEventListener("webglcontextlost", onContextLost);
       renderer.domElement.removeEventListener("webglcontextrestored", onContextRestored);
       renderer.domElement.removeEventListener("pointermove", onPointerMove);
-      renderer.domElement.removeEventListener("pointerdown", onPointerDown);
-      renderer.domElement.removeEventListener("pointerup", onPointerUp);
-      renderer.domElement.removeEventListener("pointercancel", onPointerUp);
+      renderer.domElement.removeEventListener("dblclick", onDoubleClick);
       window.removeEventListener("resize", onResize);
+      controls.dispose();
       disposeCurrentVrm();
       backdropGeo.dispose();
       backdropMat.dispose();
@@ -1127,6 +1232,12 @@ export function VrmStage({
       shadowTex.dispose();
       moteGeo.dispose();
       moteMat.dispose();
+      holoOuterGeo.dispose();
+      holoOuterMat.dispose();
+      holoInnerGeo.dispose();
+      holoInnerMat.dispose();
+      holoScanGeo.dispose();
+      holoScanMat.dispose();
       envTarget.dispose();
       renderer.dispose();
     };
@@ -1140,6 +1251,12 @@ export function VrmStage({
       loadModelFnRef.current?.(modelUrl);
     }
   }, [modelUrl]);
+
+  useEffect(() => {
+    if (modelReloadSignal > 0 && modelUrl) {
+      loadModelFnRef.current?.(modelUrl);
+    }
+  }, [modelReloadSignal, modelUrl]);
 
   return (
     <div className="relative h-full w-full overflow-hidden bg-black">

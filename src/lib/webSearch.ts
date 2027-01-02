@@ -72,11 +72,13 @@ function isBlockedHostname(hostnameRaw: string): boolean {
   // IPv6 bracketed literal check (URL.hostname preserves brackets in Node).
   if (hostname.startsWith("[") && hostname.endsWith("]")) {
     const ipv6 = hostname.slice(1, -1).toLowerCase();
-    if (ipv6 === "::" || ipv6 === "::1") return true;
+    if (ipv6 === "::" || ipv6 === "::1" || /^0+(:0+)*:0*[01]$/.test(ipv6)) return true;
     if (ipv6.startsWith("fe8") || ipv6.startsWith("fe9") || ipv6.startsWith("fea") || ipv6.startsWith("feb")) {
       return true; // link-local fe80::/10
     }
-    if (ipv6.startsWith("fc") || ipv6.startsWith("fd")) return true; // ULA fc00::/7
+    if (ipv6.startsWith("fc") || ipv6.startsWith("fd") || ipv6.startsWith("ff")) {
+      return true; // ULA fc00::/7 or multicast ff00::/8
+    }
     if (ipv6.startsWith("::ffff:")) {
       const mapped = ipv6.slice(7);
       if (/^\d{1,3}(\.\d{1,3}){3}$/.test(mapped)) {
@@ -92,12 +94,9 @@ function isBlockedHostname(hostnameRaw: string): boolean {
     return isBlockedIpv4Parts(hostname.split(".").map(Number));
   }
 
-  // Reject hex/octal/integer IP obfuscation forms (e.g. 0x7f000001, 2130706433, 0177.0.0.1).
-  if (/^(0x[0-9a-f]+|\d+)$/i.test(hostname)) {
-    return true;
-  }
+  // Reject hex/octal/integer/shortened numeric IP obfuscation forms (e.g. 0x7f000001, 2130706433, 127.1, 0177.0.0.1).
   const labels = hostname.split(".");
-  if (labels.length === 4 && labels.every((lbl) => /^(0x[0-9a-f]+|\d+)$/i.test(lbl))) {
+  if (labels.length >= 1 && labels.length <= 4 && labels.every((lbl) => /^(0x[0-9a-f]+|\d+)$/i.test(lbl))) {
     return true;
   }
 
@@ -304,6 +303,268 @@ export function parseWikipediaSearchResults(
   }
 
   return items;
+}
+
+export interface SearchImage {
+  url: string;
+  thumbUrl: string;
+  title: string;
+  sourceUrl: string;
+  domain: string;
+}
+
+const BLOCKED_IMAGE_EXT_RE = /\.(svg|ico|cur|bmp|tiff?)(\?|$)/i;
+const TRACKING_IMAGE_HINT_RE = /(1x1|pixel|beacon|spacer|favicon|blank\.|sprite|badge|logo_small)/i;
+
+/**
+ * Validates that an external browser image URL is strictly safe public HTTPS,
+ * free of credentials, private IPs, data URIs, SVGs, or tiny tracking hints.
+ */
+export function sanitizeImageUrl(raw: unknown): string | null {
+  const safe = parseSafePublicUrl(raw);
+  if (!safe) return null;
+  const full = safe.toString();
+  if (BLOCKED_IMAGE_EXT_RE.test(safe.pathname)) return null;
+  if (TRACKING_IMAGE_HINT_RE.test(full)) return null;
+  return full;
+}
+
+function isAllowedImageMime(mime: unknown): boolean {
+  if (typeof mime !== "string") return true;
+  const lower = mime.toLowerCase();
+  return lower === "image/jpeg" || lower === "image/png" || lower === "image/webp" || lower === "image/gif";
+}
+
+export function parseWikimediaImages(payload: unknown, maxItems = 6): SearchImage[] {
+  if (!payload || typeof payload !== "object") return [];
+  const queryObj = (payload as Record<string, unknown>).query;
+  if (!queryObj || typeof queryObj !== "object") return [];
+  const pagesObj = (queryObj as Record<string, unknown>).pages;
+  if (!pagesObj || typeof pagesObj !== "object") return [];
+
+  const images: SearchImage[] = [];
+  const seen = new Set<string>();
+
+  for (const rawPage of Object.values(pagesObj as Record<string, unknown>)) {
+    if (!rawPage || typeof rawPage !== "object") continue;
+    const page = rawPage as Record<string, unknown>;
+    const infoArr = page.imageinfo;
+    if (!Array.isArray(infoArr) || infoArr.length === 0) continue;
+    const info = infoArr[0] as Record<string, unknown>;
+    if (!isAllowedImageMime(info.mime)) continue;
+
+    const width = Number(info.width ?? 0);
+    const height = Number(info.height ?? 0);
+    if ((width > 0 && width < 220) || (height > 0 && height < 140)) continue;
+
+    const thumbUrl = sanitizeImageUrl(info.thumburl) ?? sanitizeImageUrl(info.url);
+    const fullUrl = sanitizeImageUrl(info.url) ?? thumbUrl;
+    if (!thumbUrl || !fullUrl || seen.has(thumbUrl)) continue;
+    seen.add(thumbUrl);
+
+    const rawTitle = typeof page.title === "string" ? page.title : "";
+    const title = stripHtmlTags(rawTitle.replace(/^File:/i, "").replace(/\.[a-z0-9]+$/i, "").replace(/_/g, " ")).slice(0, 96) || "Gambar Web";
+    const sourceUrl = sanitizeCitationUrl(info.descriptionurl) ?? `https://commons.wikimedia.org/wiki/${encodeURIComponent(rawTitle.replace(/ /g, "_"))}`;
+
+    images.push({
+      url: fullUrl,
+      thumbUrl,
+      title,
+      sourceUrl,
+      domain: extractDomainLabel(sourceUrl),
+    });
+
+    if (images.length >= maxItems) break;
+  }
+
+  return images;
+}
+
+export function parseWikipediaPageImages(
+  payload: unknown,
+  lang: "id" | "en",
+  maxItems = 4,
+): SearchImage[] {
+  if (!payload || typeof payload !== "object") return [];
+  const queryObj = (payload as Record<string, unknown>).query;
+  if (!queryObj || typeof queryObj !== "object") return [];
+  const pagesObj = (queryObj as Record<string, unknown>).pages;
+  if (!pagesObj || typeof pagesObj !== "object") return [];
+
+  const images: SearchImage[] = [];
+  const seen = new Set<string>();
+
+  for (const rawPage of Object.values(pagesObj as Record<string, unknown>)) {
+    if (!rawPage || typeof rawPage !== "object") continue;
+    const page = rawPage as Record<string, unknown>;
+    const thumbObj = page.thumbnail as Record<string, unknown> | undefined;
+    const origObj = page.original as Record<string, unknown> | undefined;
+    if (!thumbObj && !origObj) continue;
+
+    const width = Number(thumbObj?.width ?? origObj?.width ?? 0);
+    const height = Number(thumbObj?.height ?? origObj?.height ?? 0);
+    if ((width > 0 && width < 180) || (height > 0 && height < 120)) continue;
+
+    const thumbUrl = sanitizeImageUrl(thumbObj?.source) ?? sanitizeImageUrl(origObj?.source);
+    const fullUrl = sanitizeImageUrl(origObj?.source) ?? thumbUrl;
+    if (!thumbUrl || !fullUrl || seen.has(thumbUrl)) continue;
+    seen.add(thumbUrl);
+
+    const title = typeof page.title === "string" ? stripHtmlTags(page.title).slice(0, 96) : "Wikipedia";
+    const sourceUrl = `https://${lang}.wikipedia.org/wiki/${encodeURIComponent(title.replace(/ /g, "_"))}`;
+
+    images.push({
+      url: fullUrl,
+      thumbUrl,
+      title,
+      sourceUrl,
+      domain: `${lang}.wikipedia.org`,
+    });
+
+    if (images.length >= maxItems) break;
+  }
+
+  return images;
+}
+
+export function parseOgImagesFromHtml(html: string, pageUrl: string, maxItems = 3): SearchImage[] {
+  if (typeof html !== "string" || !html) return [];
+  const baseSafe = parseSafePublicUrl(pageUrl);
+  if (!baseSafe) return [];
+
+  const images: SearchImage[] = [];
+  const seen = new Set<string>();
+  const metaMatches = html.match(/<meta\b[^>]*>/gi) ?? [];
+  const pageDomain = extractDomainLabel(baseSafe.toString());
+
+  for (const tag of metaMatches) {
+    const prop = tag.match(/\b(?:property|name)=["']([^"']+)["']/i)?.[1]?.toLowerCase() ?? "";
+    if (prop !== "og:image" && prop !== "og:image:secure_url" && prop !== "twitter:image") {
+      continue;
+    }
+    const contentRaw = tag.match(/\bcontent=["']([^"']+)["']/i)?.[1] ?? "";
+    if (!contentRaw) continue;
+    let resolved = "";
+    try {
+      resolved = new URL(decodeXmlEntities(contentRaw.trim()), baseSafe).toString();
+    } catch {
+      continue;
+    }
+    const safeImg = sanitizeImageUrl(resolved);
+    if (!safeImg || seen.has(safeImg)) continue;
+    seen.add(safeImg);
+
+    images.push({
+      url: safeImg,
+      thumbUrl: safeImg,
+      title: `Gambar dari ${pageDomain}`,
+      sourceUrl: baseSafe.toString(),
+      domain: pageDomain,
+    });
+
+    if (images.length >= maxItems) break;
+  }
+
+  return images;
+}
+
+const QUERY_STOPWORDS = new Set([
+  "dan",
+  "yang",
+  "dari",
+  "untuk",
+  "dengan",
+  "ini",
+  "itu",
+  "apa",
+  "siapa",
+  "dimana",
+  "kapan",
+  "bagaimana",
+  "tentang",
+  "foto",
+  "gambar",
+  "cari",
+  "the",
+  "and",
+  "for",
+  "with",
+  "from",
+  "about",
+  "what",
+  "who",
+  "how",
+  "image",
+  "photo",
+  "picture",
+]);
+
+function normalizeSearchTokens(text: string): string[] {
+  return text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .split(/\s+/)
+    .filter((tok) => tok.length >= 3 && !QUERY_STOPWORDS.has(tok));
+}
+
+export function rankRelevantSearchImages(
+  candidates: SearchImage[],
+  query: string,
+  maxImages = 6,
+): SearchImage[] {
+  const unique: SearchImage[] = [];
+  const seen = new Set<string>();
+  for (const img of candidates) {
+    if (!img.thumbUrl || !img.url || seen.has(img.thumbUrl) || seen.has(img.url)) continue;
+    seen.add(img.thumbUrl);
+    seen.add(img.url);
+    unique.push(img);
+  }
+  if (unique.length === 0) return [];
+
+  const normQuery = query.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  const queryTokens = normalizeSearchTokens(query);
+  if (queryTokens.length === 0) return unique.slice(0, maxImages);
+
+  const scored = unique.map((img, index) => {
+    const titleNorm = img.title.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+    const urlNorm = (() => {
+      try {
+        return decodeURIComponent(img.url).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ");
+      } catch {
+        return img.url.toLowerCase();
+      }
+    })();
+
+    let score = 0;
+    let titleTokenHits = 0;
+    for (const tok of queryTokens) {
+      if (titleNorm.includes(tok)) {
+        titleTokenHits++;
+        score += titleNorm === tok ? 10 : 5;
+      } else if (urlNorm.includes(tok)) {
+        score += 3;
+      }
+    }
+
+    if (normQuery.length >= 4 && titleNorm.includes(normQuery)) {
+      score += 12;
+    }
+    if (titleTokenHits === queryTokens.length) {
+      score += 8;
+    }
+    // Slight preference for Wikipedia article thumbnails over random raw Commons files on ties.
+    if (img.domain.endsWith("wikipedia.org") && score > 0) {
+      score += 1.5;
+    }
+
+    return { img, score, index };
+  });
+
+  const relevant = scored.filter((item) => item.score > 0);
+  const pool = relevant.length > 0 ? relevant : scored;
+  pool.sort((a, b) => b.score - a.score || a.index - b.index);
+  return pool.slice(0, maxImages).map((item) => item.img);
 }
 
 export function createSlidingWindowLimiter(maxCalls: number, windowMs: number) {

@@ -7,9 +7,14 @@ import {
   extractGroundedSources,
   formatSearchToolSummary,
   parseGoogleNewsRss,
+  parseOgImagesFromHtml,
   parseSafePublicUrl,
+  parseWikimediaImages,
+  parseWikipediaPageImages,
   parseWikipediaSearchResults,
+  rankRelevantSearchImages,
   sanitizeCitationUrl,
+  sanitizeImageUrl,
   sanitizeSearchQuery,
 } from "./webSearch.ts";
 
@@ -51,11 +56,14 @@ test("parseSafePublicUrl accepts valid public HTTPS URLs and blocks private/inte
     "https://[::1]/",
     "https://[fe80::1]/",
     "https://[fc00::1]/",
+    "https://[ff02::1]/",
     "https://[::ffff:127.0.0.1]/",
     "https://printer.local/",
     "https://service.internal/",
     "https://2130706433/",
     "https://0x7f000001/",
+    "https://127.1/",
+    "https://10.0.1/",
     "https://intranet/",
     "",
   ];
@@ -189,3 +197,130 @@ test("parseWikipediaSearchResults cleans highlight markup and builds canonical U
   assert.equal(results[0].url, "https://id.wikipedia.org/wiki/Jensen_Huang");
   assert.equal(results[0].snippet, "Jensen Huang adalah CEO & pendiri Nvidia.");
 });
+
+test("sanitizeImageUrl blocks unsafe schemes, private IPs, svgs, and tracking pixels", () => {
+  assert.equal(sanitizeImageUrl("https://upload.wikimedia.org/wikipedia/commons/a/a9/Example.jpg"), "https://upload.wikimedia.org/wikipedia/commons/a/a9/Example.jpg");
+  assert.equal(sanitizeImageUrl("http://upload.wikimedia.org/test.jpg"), null);
+  assert.equal(sanitizeImageUrl("https://127.0.0.1/image.png"), null);
+  assert.equal(sanitizeImageUrl("data:image/png;base64,abc"), null);
+  assert.equal(sanitizeImageUrl("https://example.com/icon.svg"), null);
+  assert.equal(sanitizeImageUrl("https://example.com/pixel/1x1.png"), null);
+});
+
+test("parseWikimediaImages and parseWikipediaPageImages filter valid high-res photos", () => {
+  const commons = {
+    query: {
+      pages: {
+        "1": {
+          title: "File:Eiffel_Tower_Paris.jpg",
+          imageinfo: [
+            {
+              url: "https://upload.wikimedia.org/wikipedia/commons/a/a8/Tour_Eiffel.jpg",
+              thumburl: "https://upload.wikimedia.org/wikipedia/commons/thumb/a/a8/Tour_Eiffel.jpg/480px-Tour_Eiffel.jpg",
+              mime: "image/jpeg",
+              width: 1200,
+              height: 1600,
+              descriptionurl: "https://commons.wikimedia.org/wiki/File:Eiffel_Tower_Paris.jpg",
+            },
+          ],
+        },
+        "2": {
+          title: "File:Tiny_Icon.svg",
+          imageinfo: [
+            {
+              url: "https://upload.wikimedia.org/wikipedia/commons/t/tiny.svg",
+              mime: "image/svg+xml",
+              width: 64,
+              height: 64,
+            },
+          ],
+        },
+      },
+    },
+  };
+  const parsedCommons = parseWikimediaImages(commons, 4);
+  assert.equal(parsedCommons.length, 1);
+  assert.equal(parsedCommons[0].title, "Eiffel Tower Paris");
+  assert.equal(parsedCommons[0].domain, "commons.wikimedia.org");
+
+  const wiki = {
+    query: {
+      pages: {
+        "10": {
+          title: "Menara Eiffel",
+          thumbnail: {
+            source: "https://upload.wikimedia.org/wikipedia/commons/thumb/eiffel.jpg",
+            width: 480,
+            height: 640,
+          },
+          original: {
+            source: "https://upload.wikimedia.org/wikipedia/commons/eiffel.jpg",
+          },
+        },
+      },
+    },
+  };
+  const parsedWiki = parseWikipediaPageImages(wiki, "id", 4);
+  assert.equal(parsedWiki.length, 1);
+  assert.equal(parsedWiki[0].sourceUrl, "https://id.wikipedia.org/wiki/Menara_Eiffel");
+});
+
+test("parseOgImagesFromHtml resolves relative public og:image safely", () => {
+  const html = `
+    <html><head>
+      <meta property="og:image" content="/assets/hero.jpg" />
+      <meta name="twitter:image" content="https://127.0.0.1/secret.png" />
+    </head></html>
+  `;
+  const imgs = parseOgImagesFromHtml(html, "https://example.org/article/1", 3);
+  assert.equal(imgs.length, 1);
+  assert.equal(imgs[0].url, "https://example.org/assets/hero.jpg");
+  assert.equal(imgs[0].domain, "example.org");
+});
+
+test("rankRelevantSearchImages drops unrelated cross-wiki images and ranks exact phrase matches first", () => {
+  const candidates = [
+    {
+      url: "https://upload.wikimedia.org/gamelan.jpg",
+      thumbUrl: "https://upload.wikimedia.org/gamelan-t.jpg",
+      title: "Gamelan",
+      sourceUrl: "https://en.wikipedia.org/wiki/Gamelan",
+      domain: "en.wikipedia.org",
+    },
+    {
+      url: "https://upload.wikimedia.org/carla.jpg",
+      thumbUrl: "https://upload.wikimedia.org/carla-t.jpg",
+      title: "Pricilia Carla Yules",
+      sourceUrl: "https://en.wikipedia.org/wiki/Pricilia_Carla_Yules",
+      domain: "en.wikipedia.org",
+    },
+    {
+      url: "https://upload.wikimedia.org/gustave.jpg",
+      thumbUrl: "https://upload.wikimedia.org/gustave-t.jpg",
+      title: "Gustave Eiffel",
+      sourceUrl: "https://id.wikipedia.org/wiki/Gustave_Eiffel",
+      domain: "id.wikipedia.org",
+    },
+    {
+      url: "https://upload.wikimedia.org/eiffel.jpg",
+      thumbUrl: "https://upload.wikimedia.org/eiffel-t.jpg",
+      title: "Menara Eiffel",
+      sourceUrl: "https://id.wikipedia.org/wiki/Menara_Eiffel",
+      domain: "id.wikipedia.org",
+    },
+    {
+      url: "https://upload.wikimedia.org/eiffel_night.jpg",
+      thumbUrl: "https://upload.wikimedia.org/eiffel_night-t.jpg",
+      title: "Eiffel Tower Paris night",
+      sourceUrl: "https://commons.wikimedia.org/wiki/File:Eiffel_Tower_Paris_night.jpg",
+      domain: "commons.wikimedia.org",
+    },
+  ];
+  const ranked = rankRelevantSearchImages(candidates, "Menara Eiffel", 6);
+  assert.equal(ranked.length, 3);
+  assert.equal(ranked[0].title, "Menara Eiffel");
+  assert.ok(!ranked.some((item) => item.title === "Gamelan"));
+  assert.ok(!ranked.some((item) => item.title === "Pricilia Carla Yules"));
+});
+
+

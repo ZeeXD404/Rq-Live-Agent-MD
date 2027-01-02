@@ -474,3 +474,82 @@ test("all new gestures remain finite and autonomous idle posture cycles over tim
   assert.ok(seenPostures.size >= 2, `Expected autonomous idle posture shift, saw: ${Array.from(seenPostures).join(", ")}`);
 });
 
+test("isSearching activates holographic left-side inspection pose and eye sweep", () => {
+  const idleEngine = new BodyMotionEngine({ heightScale: 0.85, isChibi: false });
+  const searchEngine = new BodyMotionEngine({ heightScale: 0.85, isChibi: false });
+
+  let idlePose = idleEngine.step({
+    elapsed: 0.02,
+    dt: 0.02,
+    emotion: "neutral",
+    emotionIntensity: 0.4,
+    conversationalState: "idle",
+    voiceEnergy: 0,
+    voiceCentroid: 0.4,
+    syllableAccent: 0,
+    userMicLevel: 0,
+    pointerX: 0,
+    pointerY: 0,
+  });
+  let searchPose = searchEngine.step({
+    elapsed: 0.02,
+    dt: 0.02,
+    emotion: "neutral",
+    emotionIntensity: 0.4,
+    conversationalState: "idle",
+    voiceEnergy: 0,
+    voiceCentroid: 0.4,
+    syllableAccent: 0,
+    userMicLevel: 0,
+    pointerX: 0,
+    pointerY: 0,
+    isSearching: true,
+  });
+
+  const saccadeXs: number[] = [];
+  for (let i = 2; i <= 80; i++) {
+    const t = i * 0.02;
+    idlePose = idleEngine.step({
+      elapsed: t,
+      dt: 0.02,
+      emotion: "neutral",
+      emotionIntensity: 0.4,
+      conversationalState: "idle",
+      voiceEnergy: 0,
+      voiceCentroid: 0.4,
+      syllableAccent: 0,
+      userMicLevel: 0,
+      pointerX: 0,
+      pointerY: 0,
+    });
+    searchPose = searchEngine.step({
+      elapsed: t,
+      dt: 0.02,
+      emotion: "neutral",
+      emotionIntensity: 0.4,
+      conversationalState: "idle",
+      voiceEnergy: 0,
+      voiceCentroid: 0.4,
+      syllableAccent: 0,
+      userMicLevel: 0,
+      pointerX: 0,
+      pointerY: 0,
+      isSearching: true,
+    });
+    saccadeXs.push(searchPose.eyeSaccadeX);
+    assert.ok(Number.isFinite(searchPose.rightUpperArm.x) && Number.isFinite(searchPose.spine.y));
+  }
+
+  assert.ok(
+    searchPose.rightUpperArm.x < idlePose.rightUpperArm.x - 0.35,
+    `Expected raised right arm while searching: search=${searchPose.rightUpperArm.x}, idle=${idlePose.rightUpperArm.x}`,
+  );
+  assert.ok(
+    searchPose.spine.y < -0.02,
+    `Expected torso angled slightly toward left HUD while searching: spine.y=${searchPose.spine.y}`,
+  );
+  assert.equal(searchPose.activeGaze, "left");
+  const minSweep = Math.min(...saccadeXs);
+  const maxSweep = Math.max(...saccadeXs);
+  assert.ok(maxSweep - minSweep > 0.1, `Expected left-side scanning eye sweep, delta=${maxSweep - minSweep}`);
+});

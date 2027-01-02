@@ -51,6 +51,7 @@ test("blocks non-https, non-vrm, credentialed, traversal, port, and private IPv4
 });
 
 test("builds jsDelivr mirror and proxy fallback URLs", () => {
+  assert.equal(DEFAULT_VRM_MODEL.id, "genshin-klee");
   const mirror = toJsDelivrMirror(DEFAULT_VRM_MODEL.url);
   assert.ok(mirror?.startsWith("https://cdn.jsdelivr.net/gh/"));
   const candidates = buildVrmCandidateUrls(DEFAULT_VRM_MODEL.url);

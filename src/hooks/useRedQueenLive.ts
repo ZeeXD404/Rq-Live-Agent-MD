@@ -20,7 +20,12 @@ import {
 } from "../lib/kinematics";
 import type { AlarmItem } from "../lib/alarms";
 import { analyzeSpectrumToVisemes, ZERO_VISEMES } from "../lib/lipsync";
-import { sanitizeCitationUrl, type SearchSource } from "../lib/webSearch";
+import {
+  sanitizeCitationUrl,
+  sanitizeImageUrl,
+  type SearchImage,
+  type SearchSource,
+} from "../lib/webSearch";
 
 export type AlarmCommand =
   | { action: "set"; time: string; label?: string; repeat?: string }
@@ -29,11 +34,20 @@ export type AlarmCommand =
 
 export type CameraFramingPreset = "closeup" | "portrait" | "full";
 
-export type { SearchSource };
+export type { SearchImage, SearchSource };
 
 export interface ActiveSearchState {
   query: string;
   url?: string;
+}
+
+export interface SearchResultSnapshot {
+  query: string;
+  url?: string;
+  summary: string;
+  sources: SearchSource[];
+  images: SearchImage[];
+  timestamp: number;
 }
 
 export type CallStatus =
@@ -92,6 +106,7 @@ interface RedQueenLiveState {
   liveCaption: string;
   transcript: TranscriptMessage[];
   activeSearch: ActiveSearchState | null;
+  lastSearchResult: SearchResultSnapshot | null;
   localStream: MediaStream | null;
   micLevel: number;
 }
@@ -150,6 +165,7 @@ export function useRedQueenLive(options: UseRedQueenLiveOptions = {}) {
     liveCaption: "",
     transcript: [],
     activeSearch: null,
+    lastSearchResult: null,
     localStream: null,
     micLevel: 0,
   });
@@ -173,6 +189,7 @@ export function useRedQueenLive(options: UseRedQueenLiveOptions = {}) {
   const micCtxRef = useRef<AudioContext | null>(null);
   const micStreamRef = useRef<MediaStream | null>(null);
   const micProcessorRef = useRef<ScriptProcessorNode | null>(null);
+  const micSilentGainRef = useRef<GainNode | null>(null);
   const micLevelRef = useRef<number>(0);
   const camStreamRef = useRef<MediaStream | null>(null);
   const videoTimerRef = useRef<number | null>(null);
@@ -383,7 +400,10 @@ export function useRedQueenLive(options: UseRedQueenLiveOptions = {}) {
         }
       };
 
-      speakingRef.current = true;
+      if (!speakingRef.current) {
+        speakingRef.current = true;
+        setState((prev) => (prev.speaking ? prev : { ...prev, speaking: true }));
+      }
       source.start(startAt);
     },
     [ensureOutputAudio, setThinking],
@@ -394,6 +414,10 @@ export function useRedQueenLive(options: UseRedQueenLiveOptions = {}) {
       micProcessorRef.current.disconnect();
       micProcessorRef.current.onaudioprocess = null;
       micProcessorRef.current = null;
+    }
+    if (micSilentGainRef.current) {
+      micSilentGainRef.current.disconnect();
+      micSilentGainRef.current = null;
     }
     if (micStreamRef.current) {
       micStreamRef.current.getTracks().forEach((t) => t.stop());
@@ -407,7 +431,7 @@ export function useRedQueenLive(options: UseRedQueenLiveOptions = {}) {
   }, []);
 
   const startMicCapture = useCallback(async () => {
-    if (micStreamRef.current) return;
+    if (micStreamRef.current || !micEnabledRef.current || userEndedRef.current) return;
     if (!navigator.mediaDevices?.getUserMedia) return;
 
     try {
@@ -419,7 +443,7 @@ export function useRedQueenLive(options: UseRedQueenLiveOptions = {}) {
           channelCount: 1,
         },
       });
-      if (unmountedRef.current) {
+      if (unmountedRef.current || userEndedRef.current || !micEnabledRef.current) {
         stream.getTracks().forEach((t) => t.stop());
         return;
       }
@@ -432,11 +456,20 @@ export function useRedQueenLive(options: UseRedQueenLiveOptions = {}) {
         await micCtx.resume().catch(() => {});
       }
 
+      if (unmountedRef.current || userEndedRef.current || !micEnabledRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        micCtx.close().catch(() => {});
+        return;
+      }
+
       const source = micCtx.createMediaStreamSource(stream);
       const processor = micCtx.createScriptProcessor(2048, 1, 1);
+      const silentGain = micCtx.createGain();
+      silentGain.gain.value = 0;
 
       source.connect(processor);
-      processor.connect(micCtx.destination);
+      processor.connect(silentGain);
+      silentGain.connect(micCtx.destination);
 
       let lastLevelUpdate = 0;
       processor.onaudioprocess = (event) => {
@@ -468,6 +501,7 @@ export function useRedQueenLive(options: UseRedQueenLiveOptions = {}) {
       micStreamRef.current = stream;
       micCtxRef.current = micCtx;
       micProcessorRef.current = processor;
+      micSilentGainRef.current = silentGain;
       setState((prev) => ({ ...prev, micEnabled: true }));
     } catch {
       micEnabledRef.current = false;
@@ -707,6 +741,8 @@ export function useRedQueenLive(options: UseRedQueenLiveOptions = {}) {
       stopAllPlayback();
       pendingRedQueenMsgIdRef.current = null;
       pendingUserMsgIdRef.current = null;
+      activeRedQueenBufferRef.current = "";
+      activeUserBufferRef.current = "";
       pendingSearchSourcesRef.current = [];
 
       setState((prev) => ({
@@ -714,6 +750,7 @@ export function useRedQueenLive(options: UseRedQueenLiveOptions = {}) {
         status: "connecting",
         errorMessage: null,
         activeSearch: null,
+        lastSearchResult: isAutoRetry ? prev.lastSearchResult : null,
         reconnecting: isAutoRetry,
         statusDetail: isAutoRetry ? prev.statusDetail : "Menghubungkan ke Red Queen...",
         activeVoice: selectedVoice,
@@ -919,32 +956,79 @@ export function useRedQueenLive(options: UseRedQueenLiveOptions = {}) {
                   : domain;
               validSources.push({ title, url, domain });
             }
-            if (validSources.length > 0) {
+
+            const rawImages = Array.isArray(msg.images) ? msg.images : [];
+            const validImages: SearchImage[] = [];
+            const seenImg = new Set<string>();
+            for (const entry of rawImages) {
+              if (!entry || typeof entry !== "object") continue;
+              const obj = entry as Record<string, unknown>;
+              const thumbUrl = sanitizeImageUrl(obj.thumbUrl) ?? sanitizeImageUrl(obj.url);
+              const fullUrl = sanitizeImageUrl(obj.url) ?? thumbUrl;
+              if (!thumbUrl || !fullUrl || seenImg.has(thumbUrl)) continue;
+              seenImg.add(thumbUrl);
+              const sourceUrl = sanitizeCitationUrl(obj.sourceUrl) ?? fullUrl;
+              const domain =
+                typeof obj.domain === "string" && obj.domain.trim()
+                  ? obj.domain.trim()
+                  : sourceUrl;
+              const title =
+                typeof obj.title === "string" && obj.title.trim()
+                  ? obj.title.trim().slice(0, 96)
+                  : domain;
+              validImages.push({ url: fullUrl, thumbUrl, title, sourceUrl, domain });
+              if (validImages.length >= 6) break;
+            }
+
+            const resultQuery = typeof msg.query === "string" ? msg.query.trim() : "";
+            const resultSummary = typeof msg.summary === "string" ? msg.summary.trim() : "";
+            const resultUrl = typeof msg.url === "string" ? sanitizeCitationUrl(msg.url) : null;
+
+            setState((prev) => {
               const targetId = pendingRedQueenMsgIdRef.current;
-              if (targetId) {
-                setState((prev) => {
+              let nextTranscript = prev.transcript;
+
+              if (validSources.length > 0) {
+                if (targetId) {
                   const idx = prev.transcript.findIndex((m) => m.id === targetId);
                   if (idx === -1) {
                     pendingSearchSourcesRef.current = mergeSources(
                       pendingSearchSourcesRef.current,
                       validSources,
                     );
-                    return prev;
+                  } else {
+                    const updated = [...prev.transcript];
+                    updated[idx] = {
+                      ...updated[idx],
+                      sources: mergeSources(updated[idx].sources, validSources),
+                    };
+                    nextTranscript = updated;
                   }
-                  const updated = [...prev.transcript];
-                  updated[idx] = {
-                    ...updated[idx],
-                    sources: mergeSources(updated[idx].sources, validSources),
-                  };
-                  return { ...prev, transcript: updated };
-                });
-              } else {
-                pendingSearchSourcesRef.current = mergeSources(
-                  pendingSearchSourcesRef.current,
-                  validSources,
-                );
+                } else {
+                  pendingSearchSourcesRef.current = mergeSources(
+                    pendingSearchSourcesRef.current,
+                    validSources,
+                  );
+                }
               }
-            }
+
+              const hasSnapshotContent =
+                validSources.length > 0 || validImages.length > 0 || Boolean(resultSummary);
+              return {
+                ...prev,
+                transcript: nextTranscript,
+                lastSearchResult: hasSnapshotContent
+                  ? {
+                      query: resultQuery || prev.activeSearch?.query || "Penelusuran Web",
+                      ...(resultUrl ? { url: resultUrl } : {}),
+                      summary: resultSummary,
+                      sources: validSources,
+                      images: validImages,
+                      timestamp: Date.now(),
+                    }
+                  : prev.lastSearchResult,
+              };
+            });
             break;
           }
           case "input_transcript": {
@@ -1192,6 +1276,10 @@ export function useRedQueenLive(options: UseRedQueenLiveOptions = {}) {
       );
       visemesRef.current = closed.visemes;
       prevEnergyRef.current = 0;
+      if (speakingRef.current) {
+        speakingRef.current = false;
+        setState((prev) => (prev.speaking ? { ...prev, speaking: false } : prev));
+      }
       return {
         visemes: closed.visemes,
         energy: 0,
@@ -1350,12 +1438,20 @@ export function useRedQueenLive(options: UseRedQueenLiveOptions = {}) {
     [applyEmotion],
   );
 
+  const clearSearchResult = useCallback(() => {
+    setState((prev) => (prev.lastSearchResult ? { ...prev, lastSearchResult: null } : prev));
+  }, []);
+
   const hangUp = useCallback(() => {
     userEndedRef.current = true;
     clearReconnectTimer();
     clearPingTimer();
     pendingTextsRef.current = [];
     pendingSearchSourcesRef.current = [];
+    pendingRedQueenMsgIdRef.current = null;
+    pendingUserMsgIdRef.current = null;
+    activeRedQueenBufferRef.current = "";
+    activeUserBufferRef.current = "";
     setThinking(false);
     if (wsRef.current) {
       const ws = wsRef.current;
@@ -1374,6 +1470,7 @@ export function useRedQueenLive(options: UseRedQueenLiveOptions = {}) {
       ...prev,
       status: "ended",
       activeSearch: null,
+      lastSearchResult: null,
       reconnecting: false,
       statusDetail: "Panggilan diakhiri",
       micLevel: 0,
@@ -1440,6 +1537,7 @@ export function useRedQueenLive(options: UseRedQueenLiveOptions = {}) {
     setManualExpression,
     triggerGesture,
     triggerBodyControl,
+    clearSearchResult,
     hangUp,
     reconnect,
   };

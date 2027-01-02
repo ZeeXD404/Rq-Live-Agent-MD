@@ -106,9 +106,15 @@ export function useMemoryStore(defaultVoice: string, defaultModelUrl: string) {
     userRef.current = state.user;
   }, [state.user]);
 
-  // Boot connectivity check once.
+  // Boot connectivity check once and clear summary timer on unmount.
   useEffect(() => {
     void testFirestoreConnection();
+    return () => {
+      if (summaryTimerRef.current !== null) {
+        window.clearTimeout(summaryTimerRef.current);
+        summaryTimerRef.current = null;
+      }
+    };
   }, []);
 
   const ensureUserProfile = useCallback(
@@ -203,7 +209,20 @@ export function useMemoryStore(defaultVoice: string, defaultModelUrl: string) {
           await batch.commit();
         }
 
-        const mergedMsgs = cloudMsgs.length > 0 ? cloudMsgs : messagesRef.current.slice(-60);
+        // Merge pre-login local messages with cloud messages chronologically without duplicates.
+        const msgMap = new Map<string, StoredChatTurn>();
+        for (const cm of cloudMsgs) {
+          msgMap.set(`${cm.role}:${cm.text.trim()}`, cm);
+        }
+        for (const lm of messagesRef.current) {
+          const key = `${lm.role}:${lm.text.trim()}`;
+          if (!msgMap.has(key)) {
+            msgMap.set(key, lm);
+          }
+        }
+        const mergedMsgs = Array.from(msgMap.values())
+          .sort((a, b) => a.createdAtMs - b.createdAtMs)
+          .slice(-MAX_LOCAL_MESSAGES);
         const nextSummary =
           (typeof profileData?.memorySummary === "string" && profileData.memorySummary) ||
           buildRollingSummary(mergedFacts, mergedMsgs);
@@ -426,6 +445,7 @@ export function useMemoryStore(defaultVoice: string, defaultModelUrl: string) {
   }, []);
 
   const signOutCloud = useCallback(async () => {
+    setState((prev) => ({ ...prev, cloudError: null }));
     await signOut(auth);
   }, []);
 

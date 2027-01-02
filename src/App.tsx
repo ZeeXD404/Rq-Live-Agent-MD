@@ -1,13 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlarmClock, Globe, RefreshCw, Volume2 } from "lucide-react";
+import { AlarmClock, RefreshCw, RotateCcw, Volume2 } from "lucide-react";
 import { CallControls } from "./components/CallControls";
+import { SearchSystemPanel } from "./components/SearchSystemPanel";
 import { SettingsDrawer } from "./components/SettingsDrawer";
 import { TranscriptDrawer } from "./components/TranscriptDrawer";
 import { VrmStage, type CameraPreset } from "./components/VrmStage";
 import { WakeAlarmOverlay } from "./components/WakeAlarmOverlay";
 import { useAlarmStore } from "./hooks/useAlarmStore";
 import { useMemoryStore } from "./hooks/useMemoryStore";
-import { useRedQueenLive, type AlarmCommand } from "./hooks/useRedQueenLive";
+import {
+  useRedQueenLive,
+  type AlarmCommand,
+} from "./hooks/useRedQueenLive";
 import type { AlarmItem } from "./lib/alarms";
 import { EMOTION_LABELS_ID } from "./lib/expressions";
 import { DEFAULT_VRM_MODEL, GITHUB_VRM_MODELS } from "./lib/vrmCatalog";
@@ -21,9 +25,12 @@ function formatCallTimer(totalSec: number): string {
 export default function App() {
   const [selectedModelUrl, setSelectedModelUrl] = useState(DEFAULT_VRM_MODEL.url);
   const [selectedModelName, setSelectedModelName] = useState(DEFAULT_VRM_MODEL.name);
-  const [cameraPreset, setCameraPreset] = useState<CameraPreset>("portrait");
+  const [modelReloadSignal, setModelReloadSignal] = useState(0);
+  const [cameraPreset, setCameraPreset] = useState<CameraPreset>("full");
+  const [resetCameraSignal, setResetCameraSignal] = useState(0);
   const [activeDrawer, setActiveDrawer] = useState<"none" | "settings" | "transcript">("none");
   const [dockHidden, setDockHidden] = useState(false);
+  const [searchPanelOpen, setSearchPanelOpen] = useState(false);
 
   const memory = useMemoryStore("Kore", selectedModelUrl);
   const wakeUpFnRef = useRef<((alarm: AlarmItem) => void) | null>(null);
@@ -90,6 +97,26 @@ export default function App() {
   useEffect(() => {
     wakeUpFnRef.current = live.sendWakeUpPrompt;
   }, [live.sendWakeUpPrompt]);
+
+  // Open the transient left holographic browser panel ONLY when Red Queen activates web/image tools.
+  useEffect(() => {
+    if (live.activeSearch || live.lastSearchResult) {
+      setSearchPanelOpen(true);
+    } else if (live.status === "ended") {
+      setSearchPanelOpen(false);
+    }
+  }, [live.activeSearch, live.lastSearchResult, live.status]);
+
+  const handleCloseSearchPanel = useCallback(() => {
+    setSearchPanelOpen(false);
+    live.clearSearchResult();
+  }, [live]);
+
+  const handleResetCamera = useCallback(() => {
+    setResetCameraSignal((n) => n + 1);
+  }, []);
+
+  const isSearchingNow = Boolean(live.activeSearch);
 
   const [vrmLoad, setVrmLoad] = useState<{
     loading: boolean;
@@ -162,10 +189,8 @@ export default function App() {
   }, []);
 
   const handleRetryModel = useCallback(() => {
-    const current = selectedModelUrl;
-    setSelectedModelUrl("");
-    window.setTimeout(() => setSelectedModelUrl(current), 20);
-  }, [selectedModelUrl]);
+    setModelReloadSignal((n) => n + 1);
+  }, []);
 
   const statusText =
     live.status === "connected"
@@ -199,10 +224,13 @@ export default function App() {
       <VrmStage
         modelUrl={selectedModelUrl}
         modelName={selectedModelName}
+        modelReloadSignal={modelReloadSignal}
         isChibiHint={
           GITHUB_VRM_MODELS.find((m) => m.url === selectedModelUrl)?.category === "chibi"
         }
+        isSearching={isSearchingNow}
         cameraPreset={cameraPreset}
+        resetCameraSignal={resetCameraSignal}
         sampleAudioFrame={live.sampleAudioFrame}
         getEmotionTarget={live.getEmotionTarget}
         onLoadStateChange={setVrmLoad}
@@ -228,7 +256,17 @@ export default function App() {
           </div>
         </div>
 
-        <div className="pointer-events-auto flex items-center gap-3 text-xs text-white/75 shrink-0">
+        <div className="pointer-events-auto flex items-center gap-2 text-xs text-white/75 shrink-0 sm:gap-2.5">
+          <button
+            type="button"
+            onClick={handleResetCamera}
+            aria-label="Reset sudut kamera"
+            title="Reset kamera (atau ketuk dua kali layar)"
+            data-testid="header-reset-camera"
+            className="flex h-7 w-7 items-center justify-center rounded-lg border border-white/12 bg-black/60 text-white/75 transition-colors hover:bg-white/10 hover:text-white"
+          >
+            <RotateCcw className="h-3 w-3" aria-hidden="true" />
+          </button>
           {alarmStore.nextAlarm && (
             <button
               type="button"
@@ -246,7 +284,7 @@ export default function App() {
               {formatCallTimer(live.callDurationSec)}
             </span>
           )}
-          <span className="hidden sm:inline text-white/55 whitespace-nowrap">
+          <span className="hidden md:inline text-white/55 whitespace-nowrap">
             {selectedModelName}
           </span>
         </div>
@@ -332,23 +370,24 @@ export default function App() {
         </div>
       )}
 
-      {/* Subtle live browser lookup indicator when drawer is closed */}
-      {live.activeSearch && activeDrawer === "none" && !dockHidden && (
-        <div className="pointer-events-none fixed inset-x-0 bottom-[190px] z-20 flex justify-center px-4">
-          <div className="flex max-w-md items-center gap-2 rounded-xl border border-[#c8233c]/40 bg-[#120b0d]/92 px-3.5 py-2 text-xs text-white/90 shadow-lg">
-            <Globe className="h-3.5 w-3.5 shrink-0 animate-spin text-[#e12d4a]" aria-hidden="true" />
-            <span className="truncate">
-              {live.activeSearch.url
-                ? `Membaca ${live.activeSearch.query}`
-                : `Menelusuri: ${live.activeSearch.query}`}
-            </span>
-          </div>
-        </div>
+      {/* Transient AI-triggered holographic left-side browser panel (appears only when Red Queen uses web/image tools) */}
+      {!dockHidden && activeDrawer === "none" && (
+        <SearchSystemPanel
+          open={searchPanelOpen}
+          onClose={handleCloseSearchPanel}
+          activeSearch={live.activeSearch}
+          result={live.lastSearchResult}
+          speaking={live.speaking || live.isThinking}
+        />
       )}
 
       {/* Live spoken caption bar over pure black scrim */}
       {live.liveCaption && activeDrawer === "none" && !dockHidden && !alarmStore.ringingAlarm && (
-        <div className="pointer-events-none fixed inset-x-0 bottom-[132px] z-20 flex justify-center px-4">
+        <div
+          className={`pointer-events-none fixed inset-x-0 bottom-[132px] z-20 justify-center px-4 ${
+            searchPanelOpen ? "hidden sm:flex" : "flex"
+          }`}
+        >
           <div className="max-w-xl rounded-xl border border-white/10 bg-black/88 px-4 py-2.5 text-center text-sm leading-relaxed text-white/95 shadow-xl">
             {live.liveCaption}
           </div>
