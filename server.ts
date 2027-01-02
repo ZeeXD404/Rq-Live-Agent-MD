@@ -706,7 +706,9 @@ async function createApp(): Promise<{ app: express.Express; server: http.Server 
   });
 
   if (IS_PROD) {
-    const distDir = path.resolve(__dirname, "dist");
+    const distDir = fs.existsSync(path.join(__dirname, "index.html"))
+      ? __dirname
+      : path.resolve(__dirname, "dist");
     if (fs.existsSync(distDir)) {
       app.use(express.static(distDir));
       app.use((req, res, next) => {

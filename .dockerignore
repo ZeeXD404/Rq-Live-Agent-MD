@@ -1,0 +1,11 @@
+node_modules
+dist
+android
+.git
+.github
+.aistudio
+.env*
+bun.lock
+*.log
+.playwright-cli
+public/assets/aistudio
